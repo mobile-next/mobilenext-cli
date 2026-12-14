@@ -1,0 +1,71 @@
+BINARY  := mobilenext
+GOBIN_DIR := $(shell go env GOPATH)/bin
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -s -w -X main.version=$(VERSION)
+
+# Tools are pinned, so every machine runs the same ones. The version is in the filename, so
+# they sit in GOPATH/bin beside whatever version another repository installed.
+GOLANGCI_LINT_VERSION := v2.16.0
+GOVULNCHECK_VERSION   := v1.11.0
+GOLANGCI_LINT := $(GOBIN_DIR)/golangci-lint-$(GOLANGCI_LINT_VERSION)
+GOVULNCHECK   := $(GOBIN_DIR)/govulncheck-$(GOVULNCHECK_VERSION)
+
+.DEFAULT_GOAL := build
+
+.PHONY: help
+help: ## List the targets
+	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+
+.PHONY: build
+build: ## Build ./mobilenext
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY) .
+
+.PHONY: install
+install: ## Install mobilenext into GOPATH/bin
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o "$(GOBIN_DIR)/$(BINARY)" .
+
+.PHONY: test
+test: ## Run the tests with the race detector
+	go test -race ./...
+
+.PHONY: cover
+cover: ## Run the tests and report coverage
+	go test -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out
+
+.PHONY: lint
+lint: $(GOLANGCI_LINT) ## Run every linter
+	$(GOLANGCI_LINT) run ./...
+
+.PHONY: fmt
+fmt: $(GOLANGCI_LINT) ## Format the code
+	$(GOLANGCI_LINT) fmt ./...
+
+.PHONY: tidy-check
+tidy-check: ## Fail when go.mod or go.sum is not tidy
+	go mod tidy -diff
+
+# Binary mode, like mobilefleet-server.
+.PHONY: vulncheck
+vulncheck: build $(GOVULNCHECK) ## Scan the binary for known vulnerabilities
+	$(GOVULNCHECK) -mode=binary ./$(BINARY)
+
+.PHONY: check
+check: tidy-check lint test build ## Everything to run before a commit
+
+.PHONY: clean
+clean: ## Remove build output
+	rm -f $(BINARY) coverage.out
+
+# $(call install-tool,package,name): go install cannot name its output, so build in a
+# temporary directory and move the result to the versioned name.
+define install-tool
+	@mkdir -p "$(GOBIN_DIR)"
+	tmp=$$(mktemp -d) && GOBIN="$$tmp" go install $(1) && mv "$$tmp/$(2)" "$@" && rmdir "$$tmp"
+endef
+
+$(GOLANGCI_LINT):
+	$(call install-tool,github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION),golangci-lint)
+
+$(GOVULNCHECK):
+	$(call install-tool,golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION),govulncheck)

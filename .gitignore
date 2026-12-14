@@ -1,0 +1,8 @@
+/dist/
+/coverage.out
+/mobilenext
+
+# Left behind by trying the CLI in this folder.
+/screenshot-*.png
+/*.apk
+/*.ipa
