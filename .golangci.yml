@@ -1,0 +1,78 @@
+version: "2"
+
+# Every linter is on, including ones golangci-lint adds later. A linter is off only with a
+# reason below.
+linters:
+  default: all
+  disable:
+    - exhaustruct # renamed exhaustruct_v5
+    - exhaustruct_v5 # zero values are idiomatic, and cobra.Command has dozens of fields
+    - gomodguard # renamed gomodguard_v2
+    - nlreturn # whitespace taste
+    - noinlineerr # `if err := f(); err != nil` is this codebase's style
+    - paralleltest # tests use t.Setenv
+    - testpackage # tests may reach unexported functions
+    - varnamelen # short names are fine in short scopes
+    - wsl # deprecated, replaced by wsl_v5
+    - wsl_v5 # whitespace taste
+  settings:
+    cyclop:
+      max-complexity: 12
+    depguard:
+      rules:
+        api-is-a-leaf:
+          files: ["**/internal/api/**"]
+          deny:
+            - pkg: github.com/mobile-next/mobilenext-cli/internal/cli
+              desc: the API client must not know about the terminal
+            - pkg: github.com/mobile-next/mobilenext-cli/internal/auth
+              desc: the API client is handed a token; it does not look one up
+            - pkg: github.com/spf13/cobra
+              desc: commands belong in internal/cli
+        auth-does-not-know-the-cli:
+          files: ["**/internal/auth/**"]
+          deny:
+            - pkg: github.com/mobile-next/mobilenext-cli/internal/cli
+              desc: cli consumes auth, not the reverse
+            - pkg: github.com/spf13/cobra
+              desc: commands belong in internal/cli
+    errcheck:
+      check-type-assertions: true
+    funlen:
+      lines: 80
+      statements: 50
+    goconst:
+      # cobra verbs, titles and wire parameter names read better as literals
+      ignore-string-values: ["^list$", "^[A-Z][A-Za-z ]*$", "^(duration|text|bundleId)$"]
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # struct order follows the API, not memory layout
+        - shadow # a shadowed err in `if err := ...` is this codebase's style
+    lll:
+      line-length: 140
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    wrapcheck:
+      # this module's own packages already say which step failed
+      ignore-package-globs: ["github.com/mobile-next/mobilenext-cli/internal/*"]
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [dupl, err113, funlen, goconst, gosec, mnd, noctx, wrapcheck]
+      - path: ^main\.go$
+        linters: [gochecknoglobals] # version is set by the linker
+
+formatters:
+  enable:
+    - gci
+    - gofumpt
+    - goimports
+  settings:
+    gci:
+      sections: [standard, default, prefix(github.com/mobile-next/mobilenext-cli)]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

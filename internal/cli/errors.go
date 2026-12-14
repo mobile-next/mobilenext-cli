@@ -1,0 +1,222 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mobile-next/mobilenext-cli/internal/api"
+	"github.com/mobile-next/mobilenext-cli/internal/auth"
+)
+
+// The exit codes documented in exitCodesHelp.
+const (
+	exitOK          = 0
+	exitFailure     = 1
+	exitUsage       = 2
+	exitAuth        = 4
+	exitNotFound    = 5
+	exitConflict    = 6
+	exitLimit       = 7
+	exitTimeout     = 8
+	exitInterrupted = 130
+)
+
+const exitCodesHelp = `Exit codes:
+  0    success
+  1    the command failed
+  2    wrong usage
+  4    not logged in, or the credential was refused
+  5    not found, or not yours
+  6    not possible in the current state, such as a file that is not ready
+  7    out of minutes, or over a limit of your plan
+  8    timed out
+  130  interrupted`
+
+// The hints more than one error shares. Every command a hint names is checked by a test.
+const (
+	hintListDevices   = "run `mobilenext device list` to see your devices"
+	hintModels        = "run `mobilenext device models` to see what you can allocate"
+	hintAnotherDevice = "run `mobilenext device allocate` again, or choose another device from `mobilenext device models`"
+	hintBalance       = "run `mobilenext billing balance` to see what is left and what to fix"
+	hintLogin         = "run `mobilenext auth login`, which a person approves in a browser, or set " +
+		auth.TokenEnv + " to an API key"
+)
+
+// usageError is a command line the CLI could not act on.
+type usageError struct {
+	err error
+}
+
+func (e *usageError) Error() string { return e.err.Error() }
+func (e *usageError) Unwrap() error { return e.err }
+
+func usagef(format string, args ...any) error {
+	return &usageError{err: fmt.Errorf(format, args...)} //nolint:err113 // Text for a person; callers match the type.
+}
+
+// hintedError carries what to do next, for an error whose code alone does not say.
+type hintedError struct {
+	err  error
+	hint string
+}
+
+func (e *hintedError) Error() string { return e.err.Error() }
+func (e *hintedError) Unwrap() error { return e.err }
+
+func withHint(err error, hint string) error {
+	return &hintedError{err: err, hint: hint}
+}
+
+type errorOutput struct {
+	Error errorDetail `json:"error"`
+}
+
+type errorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	// Hint is what to do next, usually a command to run.
+	Hint string `json:"hint,omitempty"`
+}
+
+// outcome is how an error is reported.
+type outcome struct {
+	exit int
+	code string
+	hint string
+}
+
+// reportError prints err, which cmd returned, and returns the exit code for it.
+func (e *runtimeEnv) reportError(ctx context.Context, cmd *cobra.Command, err error) int {
+	result := e.classify(ctx, cmd, err)
+	if hinted, found := errors.AsType[*hintedError](err); found {
+		result.hint = hinted.hint
+	}
+	message := err.Error()
+	apiErr, fromAPI := errors.AsType[*api.Error](err)
+	if fromAPI {
+		message = apiErr.Message
+	}
+
+	if e.wantsJSON() {
+		detail := errorDetail{Code: result.code, Message: message, Hint: result.hint}
+		if err := writeJSON(e.Err, errorOutput{Error: detail}, false); err != nil {
+			e.notify(message)
+		}
+		return result.exit
+	}
+
+	if fromAPI {
+		message = fmt.Sprintf("%s (%s)", message, result.code)
+	}
+	e.notify("Error: " + printable(message))
+	if result.hint != "" {
+		e.notify("Hint: " + printable(result.hint))
+	}
+	return result.exit
+}
+
+func (e *runtimeEnv) classify(ctx context.Context, cmd *cobra.Command, err error) outcome {
+	_, isUsage := errors.AsType[*usageError](err)
+	apiErr, fromAPI := errors.AsType[*api.Error](err)
+	switch {
+	case isUsage:
+		return outcome{exitUsage, "usage_error", "run `" + cmd.CommandPath() + " --help`"}
+	case errors.Is(err, auth.ErrNotLoggedIn):
+		return outcome{exitAuth, "not_logged_in", hintLogin}
+	// ctx is cancelled only by a signal; a request's own deadline is not an interruption.
+	case ctx.Err() != nil:
+		return outcome{exitInterrupted, "interrupted", ""}
+	case fromAPI:
+		return e.classifyAPI(apiErr)
+	case errors.Is(err, errNoDevice):
+		return outcome{exitNotFound, "no_device", "run `mobilenext device allocate` to get one"}
+	case errors.Is(err, errStaleRef):
+		return outcome{exitNotFound, "ref_not_found", ""}
+	case errors.Is(err, errNotYourDevice):
+		return outcome{exitNotFound, "device_not_allocated", ""}
+	case errors.Is(err, errAllocateTimeout):
+		return outcome{exitTimeout, "allocate_timeout", "run `mobilenext device allocate` again with a longer --timeout, at most 1h"}
+	case errors.Is(err, errAllocateFailed):
+		return outcome{exitFailure, "allocate_failed", hintAnotherDevice}
+	case errors.Is(err, context.DeadlineExceeded):
+		return outcome{exitTimeout, "timeout", "run the command again"}
+	default:
+		return outcome{exitFailure, "error", ""}
+	}
+}
+
+func (e *runtimeEnv) classifyAPI(err *api.Error) outcome {
+	if isUnauthorized(err) {
+		// Logging in does not help while the variable overrides the login.
+		if e.Getenv(auth.TokenEnv) != "" {
+			return outcome{exitAuth, err.Code, "set " + auth.TokenEnv + " to a valid API key, or unset it to use `mobilenext auth login`"}
+		}
+		return outcome{exitAuth, err.Code, hintLogin}
+	}
+	if known, found := apiOutcomes()[err.Code]; found {
+		known.code = err.Code
+		return known
+	}
+	// The server adds codes over time. The status says enough for an exit code.
+	return outcome{exitForStatus(err.Status), err.Code, ""}
+}
+
+func exitForStatus(status int) int {
+	switch status {
+	case http.StatusNotFound:
+		return exitNotFound
+	case http.StatusConflict:
+		return exitConflict
+	case http.StatusPaymentRequired, http.StatusTooManyRequests:
+		return exitLimit
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return exitTimeout
+	default:
+		return exitFailure
+	}
+}
+
+// apiOutcomes says what to do about the server's error codes. One that is missing still gets
+// an exit code, from its status.
+func apiOutcomes() map[string]outcome {
+	return map[string]outcome{
+		"device_not_allocated": {exit: exitNotFound, hint: hintListDevices},
+		"device_not_found":     {exit: exitNotFound, hint: hintListDevices},
+		"file_not_found":       {exit: exitNotFound, hint: "run `mobilenext file list` to see your files"},
+		"app_not_found":        {exit: exitNotFound, hint: "run `mobilenext app list` to see your apps"},
+		"session_not_found":    {exit: exitNotFound, hint: "run `mobilenext session list` to see your sessions"},
+		"artifact_not_found":   {exit: exitNotFound, hint: "run `mobilenext artifact list <session-id>`; artifacts are deleted when they expire"},
+
+		"device_provisioning":     {exit: exitConflict, hint: "wait until `mobilenext device list` no longer shows it as allocating"},
+		"device_unavailable":      {exit: exitConflict, hint: "try again; if it keeps failing, release the device and allocate another"},
+		"file_not_ready":          {exit: exitConflict, hint: "run `mobilenext file get <file-id>` to see its status"},
+		"no_device_available":     {exit: exitConflict, hint: hintModels},
+		"incompatible_os_version": {exit: exitFailure, hint: hintModels},
+		"no_compatible_device":    {exit: exitFailure, hint: hintModels},
+		"platform_mismatch":       {exit: exitFailure, hint: "run `mobilenext device get` to see the device's platform"},
+		"install_requires_new_device": {
+			exit: exitFailure, hint: "run `mobilenext device allocate --app <file-id>`; an iPhone only takes an app as it starts",
+		},
+
+		"insufficient_credits": {exit: exitLimit, hint: hintBalance},
+		"overage_cap_reached":  {exit: exitLimit, hint: hintBalance},
+		"billing_blocked":      {exit: exitLimit, hint: hintBalance},
+		"concurrency_limit": {
+			exit: exitLimit, hint: "run `mobilenext device release` on a device you no longer need, or leave out --no-wait to wait in line",
+		},
+		"queue_full":             {exit: exitLimit, hint: "try again in a few minutes"},
+		"rate_limited":           {exit: exitLimit, hint: "try again in a few minutes"},
+		"file_too_large":         {exit: exitLimit},
+		"storage_quota_exceeded": {exit: exitLimit, hint: "run `mobilenext file delete <file-id>` on files you no longer need"},
+
+		"queue_timeout":  {exit: exitTimeout, hint: "run `mobilenext device allocate` again with a longer --timeout, at most 1h"},
+		"device_timeout": {exit: exitTimeout, hint: "run `mobilenext device snapshot` to see what state the device is in"},
+
+		"readwrite_required": {exit: exitFailure, hint: "ask an admin of your organization for read/write access"},
+		"forbidden":          {exit: exitFailure, hint: "ask an admin of your organization for read/write access"},
+	}
+}

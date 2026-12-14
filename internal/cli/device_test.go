@@ -1,0 +1,507 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	serial       = "00008150-001C30842678401C"
+	sessionID    = "0b0c3c0e-8f0e-4c55-9d1c-8f2f7c1d2a3b"
+	allocationID = "7d2a90c1-5b0e-4f7a-8c11-2e9f0a4b6d33"
+	artifactID   = "9d1c8f2f-7c1d-4a3b-8b0c-3c0e8f0e4c55"
+	queueID      = "11111111-2222-4333-8444-555555555555"
+
+	allocatePath = "POST /api/v1/sessions/" + sessionID + "/devices"
+	noDevices    = `{"devices":[]}`
+)
+
+func deviceJSON(id, state string) string {
+	return fmt.Sprintf(`{"id":%q,"name":"iPhone 16","platform":"ios","version":"18.6","state":%q,`+
+		`"provider":{"type":"mobilenext","allocationId":%q,"sessionId":%q}}`, id, state, allocationID, sessionID)
+}
+
+func devicesJSON(devices ...string) string {
+	return `{"devices":[` + strings.Join(devices, ",") + `]}`
+}
+
+// rpcCall is one JSON-RPC request the fake server got.
+type rpcCall struct {
+	Method string         `json:"method"`
+	Params map[string]any `json:"params"`
+}
+
+// rpcCalls decodes what was sent to /rpc, in order.
+func (f *fakeAPI) rpcCalls(t *testing.T) []rpcCall {
+	t.Helper()
+	var calls []rpcCall
+	for _, request := range f.requests {
+		if request.route != "POST /rpc" {
+			continue
+		}
+		call := rpcCall{}
+		if err := json.Unmarshal([]byte(request.body), &call); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, call)
+	}
+	return calls
+}
+
+func (f *fakeAPI) lastRPC(t *testing.T) rpcCall {
+	t.Helper()
+	calls := f.rpcCalls(t)
+	if len(calls) == 0 {
+		t.Fatal("nothing was sent to /rpc")
+	}
+	return calls[len(calls)-1]
+}
+
+// answers maps an RPC method to its successive results. The last one repeats.
+type answers map[string][]string
+
+// rpc answers /rpc from results, and any other method with the server's own refusal.
+func rpc(results answers) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		call := rpcCall{}
+		_ = json.NewDecoder(r.Body).Decode(&call)
+		left := results[call.Method]
+		if len(left) == 0 {
+			respond(http.StatusOK, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found","data":"no `+call.Method+`"}}`)(w, r)
+			return
+		}
+		if len(left) > 1 {
+			results[call.Method] = left[1:]
+		}
+		respond(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":`+left[0]+`}`)(w, r)
+	}
+}
+
+func deviceAPI(t *testing.T, results answers) (*fakeAPI, terminal) {
+	t.Helper()
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{"POST /rpc": rpc(results)})
+	return fake, loggedIn(fake)
+}
+
+func TestEveryIOCommandSendsWhatTheDeviceExpects(t *testing.T) {
+	screen := `{"elements":[{"ref":"@e1","rect":{"x":0,"y":0,"width":100,"height":200},` +
+		`"children":[{"ref":"@e2","rect":{"x":10,"y":20,"width":30,"height":40}}]}]}`
+	for line, want := range map[string]string{
+		"tap 100,200":                    `device.io.tap {"x":100,"y":200}`,
+		"tap @e2":                        `device.io.tap {"x":25,"y":40}`,
+		"doubletap @e1":                  `device.io.doubletap {"x":50,"y":100}`,
+		"longpress 1,2 --duration 2s":    `device.io.longpress {"duration":2000,"x":1,"y":2}`,
+		"swipe 1,2,3,4":                  `device.io.swipe {"duration":0,"x1":1,"x2":3,"y1":2,"y2":4}`,
+		"drag @e1,@e2 --hold 500ms":      `device.io.drag {"duration":800,"from":{"x":50,"y":100},"hold":500,"to":{"x":25,"y":40}}`,
+		"drag @e2,300,400":               `device.io.drag {"duration":800,"from":{"x":25,"y":40},"hold":0,"to":{"x":300,"y":400}}`,
+		"pinch out":                      `device.io.pinch {"direction":"out","distance":0,"duration":300}`,
+		"pinch in --at @e2 --distance 9": `device.io.pinch {"direction":"in","distance":9,"duration":300,"x":25,"y":40}`,
+		"button home":                    `device.io.button {"button":"HOME"}`,
+		"keys cmd+a backspace":           `device.io.keys {"keys":["cmd+a","backspace"]}`,
+		"text hello":                     `device.io.text {"text":"hello"}`,
+		"text -- -5":                     `device.io.text {"text":"-5"}`,
+		"fill hello":                     `device.io.fill {"text":"hello"}`,
+		"keyboard hide":                  `device.io.keyboard.hide {}`,
+		"clipboard set hello":            `device.clipboard.set {"text":"hello"}`,
+	} {
+		method, params, _ := strings.Cut(want, " ")
+		fake, user := deviceAPI(t, answers{"device.dump.ui": {screen}, method: {`{"status":"ok","dismissed":true}`}})
+		args := append([]string{"device", "io", "--device", serial}, strings.Fields(line)...)
+		user.run(args...).expectExit(t, exitOK)
+
+		got := fake.lastRPC(t)
+		if got.Params["deviceId"] != serial {
+			t.Errorf("%s: device = %v", line, got.Params["deviceId"])
+		}
+		delete(got.Params, "deviceId")
+		sent, err := json.Marshal(got.Params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Method != method || string(sent) != params {
+			t.Errorf("%s: sent %s %s, want %s", line, got.Method, sent, want)
+		}
+	}
+}
+
+func TestFillWithAnEmptyTextClearsTheField(t *testing.T) {
+	fake, user := deviceAPI(t, answers{"device.io.fill": {`{"status":"ok"}`}})
+	user.run("device", "io", "fill", "", "--device", serial).expectExit(t, exitOK)
+	if text, sent := fake.lastRPC(t).Params["text"]; !sent || text != "" {
+		t.Fatalf("text = %v, sent = %v", text, sent)
+	}
+}
+
+func TestWrongDeviceUsageNeverReachesTheServer(t *testing.T) {
+	fake, user := deviceAPI(t, nil)
+	for _, line := range []string{
+		"io tap 100",
+		"io tap 1,2,3",
+		"io tap -- -1,2",
+		"io tap e5",
+		"io drag @e1",
+		"io pinch sideways",
+		"io longpress 1,2 --duration 1m",
+		"io bogus",
+		"url example.com",
+		"orientation set sideways",
+		"screenshot --format gif",
+		"screenshot --quality 50",
+		"screenshot --clip 1,2,3",
+		"logs --filter nonsense",
+		"logs --filter bogus=1",
+		"logs --level loud",
+		"app launch com.acme --env NOPE",
+		"allocate",
+		"allocate --platform windows",
+		"allocate --platform ios --version >=",
+		"allocate --platform ios --launch",
+		"allocate --platform ios --timeout 2h",
+	} {
+		args := append([]string{"device"}, strings.Fields(line)...)
+		if got := user.run(args...); got.exit != exitUsage {
+			t.Errorf("%q: exit = %d, want %d (%s)", line, got.exit, exitUsage, got.stderr)
+		}
+	}
+	user.run("device", "release", "").expectExit(t, exitUsage)
+	if len(fake.requests) != 0 {
+		t.Fatalf("the API was called: %s", fake.routes())
+	}
+}
+
+func TestTheOnlyRunningDeviceIsTheDefault(t *testing.T) {
+	starting := deviceJSON(allocationID, "allocating")
+	for name, tt := range map[string]struct {
+		devices string
+		exit    int
+	}{
+		"one":             {devicesJSON(deviceJSON(serial, "online"), starting), exitOK},
+		"several":         {devicesJSON(deviceJSON(serial, "online"), deviceJSON("other", "online")), exitUsage},
+		"none":            {noDevices, exitNotFound},
+		"one not ready":   {devicesJSON(starting), exitNotFound},
+		"one that failed": {devicesJSON(deviceJSON(allocationID, "error")), exitNotFound},
+	} {
+		fake, user := deviceAPI(t, answers{"devices.list": {tt.devices}, "device.io.button": {`{"status":"ok"}`}})
+		got := user.run("device", "io", "button", "home")
+		if got.exit != tt.exit {
+			t.Errorf("%s: exit = %d, want %d (%s)", name, got.exit, tt.exit, got.stderr)
+		}
+		if tt.exit == exitOK && fake.lastRPC(t).Params["deviceId"] != serial {
+			t.Errorf("%s: acted on %v", name, fake.lastRPC(t).Params["deviceId"])
+		}
+	}
+
+	// The environment names one without a lookup.
+	fake, user := deviceAPI(t, answers{"device.io.button": {`{"status":"ok"}`}})
+	user.env[deviceEnv] = "from-env"
+	user.run("device", "io", "button", "home").expectExit(t, exitOK)
+	if calls := fake.rpcCalls(t); len(calls) != 1 || calls[0].Params["deviceId"] != "from-env" {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+func TestADeviceErrorKeepsItsCause(t *testing.T) {
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"POST /rpc": respond(http.StatusOK, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"Device not allocated",`+
+			`"data":"device is not allocated to this user"}}`),
+	})
+	got := loggedIn(fake).run("device", "io", "tap", "1,2", "--device", "nope")
+	got.expectExit(t, exitNotFound)
+	expectContains(t, got.stderr, `{"code":"device_not_allocated","message":"device is not allocated to this user"`+
+		`,"hint":"run `+"`mobilenext device list`"+` to see your devices"}`)
+}
+
+func TestAStaleRefIsRefused(t *testing.T) {
+	fake, user := deviceAPI(t, answers{"device.dump.ui": {`{"elements":[{"ref":"@e1"}]}`}})
+	user.run("device", "io", "tap", "@e9", "--device", serial).expectExit(t, exitNotFound)
+	if last := fake.lastRPC(t); last.Method != "device.dump.ui" {
+		t.Fatalf("sent %s", last.Method)
+	}
+}
+
+func TestSnapshotIsTextWhenPipedAndJSONWhenAsked(t *testing.T) {
+	text := `{"text":"@e1 [Window]\n  @e2 [Button] \"Add\"\n"}`
+	_, user := deviceAPI(t, answers{"device.dump.ui": {text}})
+	if got := user.run("device", "snapshot", "--device", serial); got.stdout != "@e1 [Window]\n  @e2 [Button] \"Add\"\n" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+
+	_, user = deviceAPI(t, answers{"device.dump.ui": {`{"elements":[{"ref":"@e1","anything":"kept"}]}`}})
+	got := user.run("device", "snapshot", "--device", serial, "--json")
+	if got.stdout != `{"elements":[{"ref":"@e1","anything":"kept"}]}`+"\n" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+}
+
+func TestScreenshotFormatFollowsTheFilename(t *testing.T) {
+	t.Chdir(t.TempDir())
+	image := []byte("pretend this is a jpeg")
+	fake, user := deviceAPI(t, answers{
+		"device.screenshot": {`{"format":"jpeg","data":"data:image/jpeg;base64,` + base64.StdEncoding.EncodeToString(image) + `"}`},
+	})
+	user.run("device", "screenshot", "--device", serial, "-o", "home.jpg", "--clip", "1,2,3,4").expectExit(t, exitOK)
+	saved, err := os.ReadFile("home.jpg")
+	if err != nil || !bytes.Equal(saved, image) {
+		t.Fatalf("saved %q, %v", saved, err)
+	}
+	if params := fake.lastRPC(t).Params; params["format"] != "jpeg" || fmt.Sprint(params["clip"]) != "map[height:4 width:3 x:1 y:2]" {
+		t.Fatalf("params = %v", params)
+	}
+	if got := user.run("device", "screenshot", "--device", serial, "-o", "-"); got.stdout != string(image) {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+}
+
+func TestLogsReadTheWholeBacklogThenStop(t *testing.T) {
+	fake, user := deviceAPI(t, answers{"device.logs.read": {
+		`{"cursor":10,"entries":[],"more":true,"collecting":true}`,
+		`{"cursor":20,"entries":[{"message":"one"}],"more":true,"collecting":true}`,
+		`{"cursor":30,"entries":[{"message":"two"}],"more":false,"collecting":true}`,
+	}})
+	got := user.run("device", "logs", "--device", serial, "--since", "5m", "--level", "error", "--filter", "tag!=noise", "--jq", ".message")
+	got.expectExit(t, exitOK)
+	if got.stdout != "one\ntwo\n" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+
+	calls := fake.rpcCalls(t)
+	progress := make([]string, 0, len(calls))
+	for _, call := range calls {
+		progress = append(progress, fmt.Sprintf("%v/%v", call.Params["cursor"], call.Params["since"]))
+	}
+	// Since stays until entries start: the server needs it to find where to begin.
+	if got := strings.Join(progress, " "); got != "<nil>/300 10/300 20/<nil>" {
+		t.Fatalf("cursor/since = %s", got)
+	}
+	if calls[0].Params["minLevel"] != "error" || fmt.Sprint(calls[0].Params["filter"]) != "[tag!=noise]" {
+		t.Fatalf("params = %v", calls[0].Params)
+	}
+}
+
+func TestLogsFollowUntilTheLimit(t *testing.T) {
+	fake, user := deviceAPI(t, answers{"device.logs.read": {
+		`{"cursor":1,"entries":[{"message":"one"}],"more":false,"collecting":true}`,
+		`{"cursor":2,"entries":[{"message":"two"}],"more":false,"collecting":true}`,
+	}})
+	got := user.run("device", "logs", "--device", serial, "--follow", "--limit", "2")
+	got.expectExit(t, exitOK)
+	if got.stdout != "{\"message\":\"one\"}\n{\"message\":\"two\"}\n" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+	if params := fake.lastRPC(t).Params; params["waitMs"] != float64(20000) || params["limit"] != float64(1) {
+		t.Fatalf("params = %v", params)
+	}
+}
+
+// allocateAPI answers an allocation with each of allocated in turn, the last one repeating.
+func allocateAPI(t *testing.T, results answers, allocated ...string) (*fakeAPI, terminal) {
+	t.Helper()
+	handlers := map[string]http.HandlerFunc{
+		"POST /rpc":             rpc(results),
+		"POST /api/v1/sessions": respond(http.StatusCreated, `{"id":"`+sessionID+`","object":"session"}`),
+		allocatePath: func(w http.ResponseWriter, r *http.Request) {
+			respond(http.StatusAccepted, allocated[0])(w, r)
+			if len(allocated) > 1 {
+				allocated = allocated[1:]
+			}
+		},
+		"DELETE /api/v1/queued-allocations/" + queueID: respond(http.StatusNoContent, ""),
+	}
+	fake := newFakeAPI(t, handlers)
+	return fake, loggedIn(fake)
+}
+
+const (
+	queuedAnswer   = `{"object":"queued_allocation","id":"` + queueID + `","status":"queued","position":1}`
+	startingAnswer = `{"object":"on_demand_allocation","allocationId":"` + allocationID + `",` +
+		`"sessionId":"` + sessionID + `","state":"allocating"}`
+)
+
+func TestAllocateWaitsInLineAndThenForTheDevice(t *testing.T) {
+	fake, user := allocateAPI(t,
+		// The device is missing from one check while it moves between the server's tables.
+		answers{"devices.list": {devicesJSON(deviceJSON(allocationID, "allocating")), noDevices, devicesJSON(deviceJSON(serial, "online"))}},
+		queuedAnswer, startingAnswer)
+	got := user.run("device", "allocate", "--platform", "ios", "--version", ">=18", "--version", "<26", "--name", "iPhone*",
+		"--jq", ".id, .sessionId, .allocationId")
+	got.expectExit(t, exitOK)
+	if want := serial + "\n" + sessionID + "\n" + allocationID + "\n"; got.stdout != want {
+		t.Fatalf("stdout = %q, want %q", got.stdout, want)
+	}
+
+	var bodies []string
+	for _, request := range fake.requests {
+		if request.route == allocatePath {
+			bodies = append(bodies, request.body)
+		}
+	}
+	filters := `{"filters":[{"attribute":"platform","operator":"EQUALS","value":"ios"},` +
+		`{"attribute":"version","operator":"GREATER_THAN_OR_EQUALS","value":"18"},` +
+		`{"attribute":"version","operator":"LESS_THAN","value":"26"},` +
+		`{"attribute":"name","operator":"STARTS_WITH","value":"iPhone"}],"queue":`
+	want := []string{filters + `{"expiresIn":900}}`, filters + `{"id":"` + queueID + `"}}`}
+	normalized := make([]string, 0, len(bodies))
+	for _, body := range bodies {
+		normalized = append(normalized, strings.NewReplacer(`>`, ">", `<`, "<").Replace(body))
+	}
+	if strings.Join(normalized, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("sent:\n%s\nwant:\n%s", strings.Join(normalized, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestAllocateReturnsADeviceThatIsAlreadyRunning(t *testing.T) {
+	ready := `{"allocationId":"` + allocationID + `","device":` + deviceJSON(serial, "online") + `}`
+	fake, user := allocateAPI(t, nil, ready)
+	got := user.run("device", "allocate", "--platform", "ios", "--session", sessionID, "--jq", ".id")
+	if got.stdout != serial+"\n" {
+		t.Fatalf("stdout = %q, stderr = %q", got.stdout, got.stderr)
+	}
+	if fake.routes() != allocatePath {
+		t.Fatalf("requests: %s", fake.routes())
+	}
+}
+
+func TestAllocateWithoutWaitingNeitherQueuesNorPolls(t *testing.T) {
+	fake, user := allocateAPI(t, nil, startingAnswer)
+	got := user.run("device", "allocate", "--platform", "android", "--no-wait", "--jq", ".id, .state")
+	if got.stdout != allocationID+"\nallocating\n" {
+		t.Fatalf("stdout = %q, stderr = %q", got.stdout, got.stderr)
+	}
+	if strings.Contains(fake.requests[1].body, "queue") || len(fake.requests) != 2 {
+		t.Fatalf("requests: %s, body %s", fake.routes(), fake.requests[1].body)
+	}
+}
+
+func TestAllocateReportsADeviceThatFailsToStart(t *testing.T) {
+	_, user := allocateAPI(t, answers{"devices.list": {devicesJSON(deviceJSON(allocationID, "error"))}}, startingAnswer)
+	got := user.run("device", "allocate", "--platform", "ios")
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, "failed to start")
+}
+
+func TestAllocateGivesTheDeviceBackWhenItGivesUp(t *testing.T) {
+	results := func() answers {
+		return answers{
+			"devices.list":  {devicesJSON(deviceJSON(allocationID, "allocating"), `{"id":"not-mine","state":"online"}`)},
+			"fleet.release": {`{"status":"ok"}`},
+		}
+	}
+
+	fake, user := allocateAPI(t, results(), startingAnswer)
+	got := user.run("device", "allocate", "--platform", "ios", "--timeout", "50ms")
+	got.expectExit(t, exitTimeout)
+	expectContains(t, got.stderr, "in time")
+	expectReleased(t, fake)
+
+	fake, user = allocateAPI(t, results(), startingAnswer)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	user.runContext(ctx, "device", "allocate", "--platform", "ios").expectExit(t, exitInterrupted)
+	expectReleased(t, fake)
+}
+
+func expectReleased(t *testing.T, fake *fakeAPI) {
+	t.Helper()
+	var released []any
+	for _, call := range fake.rpcCalls(t) {
+		if call.Method == "fleet.release" {
+			released = append(released, call.Params["deviceId"])
+		}
+	}
+	if len(released) != 1 || released[0] != allocationID {
+		t.Fatalf("released %v, want only %s", released, allocationID)
+	}
+}
+
+func TestAllocateLeavesTheLineWhenItGivesUp(t *testing.T) {
+	fake, user := allocateAPI(t, answers{"devices.list": {noDevices}}, queuedAnswer)
+	user.run("device", "allocate", "--platform", "ios", "--timeout", "50ms").expectExit(t, exitTimeout)
+	expectContains(t, fake.routes(), "DELETE /api/v1/queued-allocations/"+queueID)
+}
+
+func TestInstallUploadsAPathAndInstallsItOnTheSessionsDevice(t *testing.T) {
+	install := "POST /api/v1/sessions/" + sessionID + "/devices/" + serial + "/install"
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"POST /rpc":          rpc(answers{"devices.list": {devicesJSON(deviceJSON(serial, "online"))}}),
+		"POST /api/v1/files": respond(http.StatusOK, fileJSON("ready", "")),
+		install:              respond(http.StatusOK, `{"file":"`+fileID+`","status":"installed","bundleId":"com.acme.shop","launched":true}`),
+	})
+	got := loggedIn(fake).run("device", "install", writeApp(t, "shop.apk"), "--launch", "--jq", ".bundleId")
+	if got.stdout != "com.acme.shop\n" {
+		t.Fatalf("stdout = %q, stderr = %q", got.stdout, got.stderr)
+	}
+	if body := fake.requests[len(fake.requests)-1].body; body != `{"file":"`+fileID+`","launchAfterInstall":true}` {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestReleaseTakesTheOnlyDeviceOrANamedOne(t *testing.T) {
+	results := answers{
+		"devices.list":  {devicesJSON(deviceJSON(serial, "online"))},
+		"fleet.release": {`{"status":"ok","durationSeconds":90}`},
+	}
+	fake, user := deviceAPI(t, results)
+	got := user.run("device", "release")
+	if want := `{"id":"` + serial + `","released":true,"durationSeconds":90}` + "\n"; got.stdout != want {
+		t.Fatalf("stdout = %q, stderr = %q", got.stdout, got.stderr)
+	}
+	user.run("device", "release", "another").expectExit(t, exitOK)
+	if id := fake.lastRPC(t).Params["deviceId"]; id != "another" {
+		t.Fatalf("released %v", id)
+	}
+}
+
+func TestArtifactDownloadFollowsTheLinkWithoutTheToken(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "/api/v1/sessions/" + sessionID + "/artifacts/" + artifactID
+	var fake *fakeAPI
+	fake = newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET " + base: respond(http.StatusOK, `{"id":"`+artifactID+`","kind":"video","name":"run.mp4","size":5}`),
+		"GET " + base + "/download": func(w http.ResponseWriter, r *http.Request) {
+			respond(http.StatusOK, `{"url":"`+fake.URL+base+`/file?signature=s"}`)(w, r)
+		},
+		"GET " + base + "/file": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/storage", http.StatusFound) },
+		"GET /storage":          respond(http.StatusOK, "video"),
+	})
+	loggedIn(fake).run("artifact", "download", sessionID, artifactID).expectExit(t, exitOK)
+	if saved, err := os.ReadFile("run.mp4"); err != nil || string(saved) != "video" {
+		t.Fatalf("saved %q, %v", saved, err)
+	}
+	for _, request := range fake.requests[2:] {
+		if request.authorization != "" {
+			t.Fatalf("%s got the token", request.route)
+		}
+	}
+}
+
+func TestArtifactListSendsItsFilters(t *testing.T) {
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/sessions/" + sessionID + "/artifacts": respond(http.StatusOK, `{"object":"list","data":[]}`),
+	})
+	loggedIn(fake).run("artifact", "list", sessionID, "--kind", "video", "--allocation", allocationID).expectExit(t, exitOK)
+	if want := "device=" + allocationID + "&kind=video"; fake.requests[0].query != want {
+		t.Fatalf("query = %s, want %s", fake.requests[0].query, want)
+	}
+	loggedIn(fake).run("artifact", "list", sessionID, "--allocation", serial).expectExit(t, exitUsage)
+}
+
+func TestBalanceReadsAsTimeInATerminal(t *testing.T) {
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/billing/balance": respond(http.StatusOK,
+			`{"object":"balance","accountType":"starter","overageCapUsd":25,"resources":[{"resource":"mobile","secondsRemaining":11400}]}`),
+	})
+	person := loggedIn(fake)
+	person.interactive = true
+	got := person.run("billing", "balance")
+	got.expectExit(t, exitOK)
+	expectContains(t, got.stdout, "3h10m0s")
+	expectContains(t, got.stdout, "$25.00")
+}
