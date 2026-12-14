@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -165,6 +166,9 @@ func (c *Client) AllocateDevice(ctx context.Context, sessionID string, request A
 	allocation := &Allocation{ID: response.AllocationID, Device: response.Device}
 	if allocation.ID == "" {
 		allocation.ID = response.ID
+	}
+	if allocation.ID == "" {
+		return nil, fmt.Errorf("%w: an allocation without an id", errBadAnswer)
 	}
 	return allocation, nil
 }

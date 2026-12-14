@@ -256,6 +256,9 @@ func (d *Control) Screenshot(ctx context.Context, opts ScreenshotOptions) ([]byt
 	if err != nil {
 		return nil, fmt.Errorf("decode the screenshot: %w", err)
 	}
+	if len(image) == 0 {
+		return nil, fmt.Errorf("%w: an empty screenshot", errBadAnswer)
+	}
 	return image, nil
 }
 

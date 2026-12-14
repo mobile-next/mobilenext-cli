@@ -1,6 +1,7 @@
 /dist/
 /coverage.out
 /mobilenext
+/mobilenext.exe
 
 # Left behind by trying the CLI in this folder.
 /screenshot-*.png

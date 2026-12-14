@@ -9,7 +9,12 @@ import (
 	"github.com/mobile-next/mobilenext-cli/internal/api"
 )
 
-const maxPageSize = 100
+const (
+	maxPageSize = 100
+
+	platformIOS     = "ios"
+	platformAndroid = "android"
+)
 
 // listFlags are the paging flags every list command has.
 type listFlags struct {
@@ -51,20 +56,28 @@ func runList[T any](
 		return err
 	}
 
+	return printPage(env, page, header, row)
+}
+
+// printPage prints a list. Cells are only made when there is a table to put them in.
+func printPage[T any](env *runtimeEnv, page *api.Page[T], header []string, row func(*T) []string) error {
+	if env.wantsJSON() {
+		return env.print(page, nil)
+	}
+	if len(page.Data) == 0 {
+		env.notify("Nothing found.")
+		return nil
+	}
 	rows := make([][]string, 0, len(page.Data)+1)
 	rows = append(rows, header)
 	for i := range page.Data {
 		rows = append(rows, row(&page.Data[i]))
 	}
-	if len(page.Data) == 0 && !env.wantsJSON() {
-		env.notify("Nothing found.")
-		return nil
-	}
 	if err := env.print(page, rows); err != nil {
 		return err
 	}
-	if page.NextCursor != "" && !env.wantsJSON() {
-		env.notify("\nMore results: add --all, or --cursor " + printable(page.NextCursor))
+	if page.NextCursor != "" {
+		env.notify("\nMore results: add --all, or --cursor " + page.NextCursor)
 	}
 	return nil
 }
@@ -87,7 +100,7 @@ func platformFlag(cmd *cobra.Command, target *string) {
 
 func checkPlatform(platform string) error {
 	switch platform {
-	case "", "ios", "android":
+	case "", platformIOS, platformAndroid:
 		return nil
 	default:
 		return usagef("--platform must be ios or android, not %q", platform)

@@ -48,7 +48,7 @@ JSON: {"path","format","bytes"}`,
   mobilenext device screenshot -o small.jpg --max-size 800 --quality 80`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := flags.check(env); err != nil {
+			if err := flags.check(cmd, env); err != nil {
 				return err
 			}
 			control, err := env.control(cmd.Context())
@@ -72,7 +72,7 @@ JSON: {"path","format","bytes"}`,
 	return cmd
 }
 
-func (f *screenshotFlags) check(env *runtimeEnv) error {
+func (f *screenshotFlags) check(cmd *cobra.Command, env *runtimeEnv) error {
 	if f.output == stdoutPath && env.OutTerminal {
 		return usagef("refusing to write an image to the terminal; redirect stdout")
 	}
@@ -89,24 +89,29 @@ func (f *screenshotFlags) check(env *runtimeEnv) error {
 		}
 		f.options.Clip = clip
 	}
-	return checkImage(f.options)
+	return checkImage(cmd, f.options)
 }
 
-func checkImage(options api.ScreenshotOptions) error {
-	switch {
-	case options.Format != formatPNG && options.Format != formatJPEG:
+func checkImage(cmd *cobra.Command, options api.ScreenshotOptions) error {
+	if options.Format != formatPNG && options.Format != formatJPEG {
 		return usagef("--format must be png or jpeg, not %q", options.Format)
-	case options.Quality < 0 || options.Quality > maxQuality:
-		return usagef("--quality must be from 1 to %d", maxQuality)
-	case options.Quality != 0 && options.Format == formatPNG:
-		return usagef("--quality only applies to jpeg")
-	case options.Scale < 0 || options.Scale > 1:
+	}
+	given := cmd.Flags().Changed
+	switch {
+	case given("quality") && !isJPEGQuality(options):
+		return usagef("--quality must be from 1 to %d, and only applies to jpeg", maxQuality)
+	// Written so that NaN fails too.
+	case given("scale") && !(options.Scale > 0 && options.Scale <= 1):
 		return usagef("--scale must be more than 0 and at most 1")
-	case options.MaxSize < 0:
-		return usagef("--max-size cannot be negative")
+	case given("max-size") && options.MaxSize < 1:
+		return usagef("--max-size must be at least 1")
 	default:
 		return nil
 	}
+}
+
+func isJPEGQuality(options api.ScreenshotOptions) bool {
+	return options.Format == formatJPEG && options.Quality >= 1 && options.Quality <= maxQuality
 }
 
 func parseClip(text string) (*api.Rect, error) {
@@ -143,7 +148,7 @@ func (f *screenshotFlags) save(env *runtimeEnv, image []byte) error {
 	if path == "" {
 		path = "screenshot-" + time.Now().Format("20060102-150405.000") + "." + f.options.Format
 	}
-	if err := writeAtomically(path, write); err != nil {
+	if err := writeAtomically(path, true, write); err != nil {
 		return err
 	}
 	return env.print(

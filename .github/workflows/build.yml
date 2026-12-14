@@ -30,6 +30,23 @@ jobs:
       - run: make check
       - run: make vulncheck
 
+  # Files, modes and keyrings differ per system, so the tests run on each.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+
   # Nothing uses cgo, so one Linux runner builds every platform.
   build:
     runs-on: ubuntu-latest
@@ -54,7 +71,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [check, build]
+    needs: [check, test, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -69,4 +86,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/*.zip --title "$TAG" --verify-tag --generate-notes
+          COMMIT: ${{ github.sha }}
+        # The tag may have been moved since the zips were built.
+        run: |
+          if [ "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" != "$COMMIT" ]; then
+            echo "::error::$TAG no longer points at $COMMIT, which the zips were built from"
+            exit 1
+          fi
+          gh release create "$TAG" dist/*.zip --title "$TAG" --verify-tag --generate-notes

@@ -10,7 +10,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 const (
@@ -65,7 +64,7 @@ func (f *fakeAPI) lastRPC(t *testing.T) rpcCall {
 	return calls[len(calls)-1]
 }
 
-// answers maps an RPC method to its successive results. The last one repeats.
+// answers maps an RPC method to its successive results, or "error:<code>". The last one repeats.
 type answers map[string][]string
 
 // rpc answers /rpc from results, and any other method with the server's own refusal.
@@ -81,13 +80,22 @@ func rpc(results answers) http.HandlerFunc {
 		if len(left) > 1 {
 			results[call.Method] = left[1:]
 		}
+		if code, isError := strings.CutPrefix(left[0], "error:"); isError {
+			respond(http.StatusOK, `{"jsonrpc":"2.0","id":1,"error":{"code":`+code+`,"message":"refused"}}`)(w, r)
+			return
+		}
 		respond(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":`+left[0]+`}`)(w, r)
 	}
 }
 
+// activeSession answers that the organization has one session with a device.
+func activeSession() http.HandlerFunc {
+	return respond(http.StatusOK, `{"object":"list","data":[{"id":"`+sessionID+`","devices":[]}]}`)
+}
+
 func deviceAPI(t *testing.T, results answers) (*fakeAPI, terminal) {
 	t.Helper()
-	fake := newFakeAPI(t, map[string]http.HandlerFunc{"POST /rpc": rpc(results)})
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{"POST /rpc": rpc(results), "GET /api/v1/sessions": activeSession()})
 	return fake, loggedIn(fake)
 }
 
@@ -163,6 +171,14 @@ func TestWrongDeviceUsageNeverReachesTheServer(t *testing.T) {
 		"allocate",
 		"allocate --platform windows",
 		"allocate --platform ios --version >=",
+		"allocate --platform ios --version >=latest",
+		"allocate --platform ios --version 18.x",
+		"allocate --platform ios --name *",
+		"screenshot --scale 0",
+		"screenshot --scale NaN",
+		"screenshot --format jpeg --quality 0",
+		"io pinch out --distance -5",
+		"io drag 1,2,3,4 --hold 2562047h --duration 2562047h",
 		"allocate --platform ios --launch",
 		"allocate --platform ios --timeout 2h",
 	} {
@@ -308,7 +324,11 @@ func allocateAPI(t *testing.T, results answers, allocated ...string) (*fakeAPI, 
 		"POST /rpc":             rpc(results),
 		"POST /api/v1/sessions": respond(http.StatusCreated, `{"id":"`+sessionID+`","object":"session"}`),
 		allocatePath: func(w http.ResponseWriter, r *http.Request) {
-			respond(http.StatusAccepted, allocated[0])(w, r)
+			status := http.StatusAccepted
+			if strings.Contains(allocated[0], `"device":`) {
+				status = http.StatusCreated
+			}
+			respond(status, allocated[0])(w, r)
 			if len(allocated) > 1 {
 				allocated = allocated[1:]
 			}
@@ -402,8 +422,13 @@ func TestAllocateGivesTheDeviceBackWhenItGivesUp(t *testing.T) {
 	expectReleased(t, fake)
 
 	fake, user = allocateAPI(t, results(), startingAnswer)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	fake.onRequest = func(route string) {
+		if route == "POST /rpc" {
+			cancel()
+		}
+	}
 	user.runContext(ctx, "device", "allocate", "--platform", "ios").expectExit(t, exitInterrupted)
 	expectReleased(t, fake)
 }
@@ -430,9 +455,12 @@ func TestAllocateLeavesTheLineWhenItGivesUp(t *testing.T) {
 func TestInstallUploadsAPathAndInstallsItOnTheSessionsDevice(t *testing.T) {
 	install := "POST /api/v1/sessions/" + sessionID + "/devices/" + serial + "/install"
 	fake := newFakeAPI(t, map[string]http.HandlerFunc{
-		"POST /rpc":          rpc(answers{"devices.list": {devicesJSON(deviceJSON(serial, "online"))}}),
-		"POST /api/v1/files": respond(http.StatusOK, fileJSON("ready", "")),
-		install:              respond(http.StatusOK, `{"file":"`+fileID+`","status":"installed","bundleId":"com.acme.shop","launched":true}`),
+		"POST /rpc": rpc(answers{
+			"devices.list": {strings.ReplaceAll(devicesJSON(deviceJSON(serial, "online")), `"ios"`, `"android"`)},
+		}),
+		"GET /api/v1/sessions": activeSession(),
+		"POST /api/v1/files":   respond(http.StatusOK, fileJSON("ready", "")),
+		install:                respond(http.StatusOK, `{"file":"`+fileID+`","status":"installed","bundleId":"com.acme.shop","launched":true}`),
 	})
 	got := loggedIn(fake).run("device", "install", writeApp(t, "shop.apk"), "--launch", "--jq", ".bundleId")
 	if got.stdout != "com.acme.shop\n" {

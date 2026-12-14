@@ -40,7 +40,10 @@ const exitCodesHelp = `Exit codes:
 const (
 	hintListDevices   = "run `mobilenext device list` to see your devices"
 	hintModels        = "run `mobilenext device models` to see what you can allocate"
-	hintAnotherDevice = "run `mobilenext device allocate` again, or choose another device from `mobilenext device models`"
+	hintAllocate      = "run `mobilenext device allocate --platform android`, or ios, to get one"
+	hintAnotherDevice = "run the same command again, or choose another device from `mobilenext device models`"
+	hintLongerTimeout = "run the same command again with a longer --timeout, at most 1h"
+	hintStillStarting = "wait until `mobilenext device list` no longer shows it as allocating"
 	hintBalance       = "run `mobilenext billing balance` to see what is left and what to fix"
 	hintLogin         = "run `mobilenext auth login`, which a person approves in a browser, or set " +
 		auth.TokenEnv + " to an API key"
@@ -112,9 +115,9 @@ func (e *runtimeEnv) reportError(ctx context.Context, cmd *cobra.Command, err er
 	if fromAPI {
 		message = fmt.Sprintf("%s (%s)", message, result.code)
 	}
-	e.notify("Error: " + printable(message))
+	e.notify("Error: " + message)
 	if result.hint != "" {
-		e.notify("Hint: " + printable(result.hint))
+		e.notify("Hint: " + result.hint)
 	}
 	return result.exit
 }
@@ -132,21 +135,34 @@ func (e *runtimeEnv) classify(ctx context.Context, cmd *cobra.Command, err error
 		return outcome{exitInterrupted, "interrupted", ""}
 	case fromAPI:
 		return e.classifyAPI(apiErr)
-	case errors.Is(err, errNoDevice):
-		return outcome{exitNotFound, "no_device", "run `mobilenext device allocate` to get one"}
-	case errors.Is(err, errStaleRef):
-		return outcome{exitNotFound, "ref_not_found", ""}
-	case errors.Is(err, errNotYourDevice):
-		return outcome{exitNotFound, "device_not_allocated", ""}
-	case errors.Is(err, errAllocateTimeout):
-		return outcome{exitTimeout, "allocate_timeout", "run `mobilenext device allocate` again with a longer --timeout, at most 1h"}
-	case errors.Is(err, errAllocateFailed):
-		return outcome{exitFailure, "allocate_failed", hintAnotherDevice}
-	case errors.Is(err, context.DeadlineExceeded):
-		return outcome{exitTimeout, "timeout", "run the command again"}
 	default:
-		return outcome{exitFailure, "error", ""}
+		return classifyLocal(err)
 	}
+}
+
+// classifyLocal covers what the CLI itself finds out.
+func classifyLocal(err error) outcome {
+	for _, known := range []struct {
+		err    error
+		result outcome
+	}{
+		{errNoDevice, outcome{exitNotFound, "no_device", hintAllocate}},
+		{errNotYourDevice, outcome{exitNotFound, "device_not_allocated", hintListDevices}},
+		{errStaleRef, outcome{exitNotFound, "ref_not_found", "the screen changed; run `mobilenext device snapshot` for new refs"}},
+		{errStillStarting, outcome{exitConflict, "device_provisioning", hintStillStarting}},
+		{errFileNotReady, outcome{exitConflict, "file_not_ready", ""}},
+		{errWrongPlatform, outcome{exitFailure, "platform_mismatch", ""}},
+		{errAllocateTimeout, outcome{exitTimeout, "allocate_timeout", hintLongerTimeout}},
+		{errAllocateFailed, outcome{exitFailure, "allocate_failed", hintAnotherDevice}},
+		{errFilter, outcome{exitFailure, "jq_failed", "do not repeat a command that changes something just to see its output"}},
+		{api.ErrStalled, outcome{exitTimeout, "timeout", "run the command again"}},
+		{context.DeadlineExceeded, outcome{exitTimeout, "timeout", "run the command again"}},
+	} {
+		if errors.Is(err, known.err) {
+			return known.result
+		}
+	}
+	return outcome{exitFailure, "error", ""}
 }
 
 func (e *runtimeEnv) classifyAPI(err *api.Error) outcome {
@@ -191,7 +207,7 @@ func apiOutcomes() map[string]outcome {
 		"session_not_found":    {exit: exitNotFound, hint: "run `mobilenext session list` to see your sessions"},
 		"artifact_not_found":   {exit: exitNotFound, hint: "run `mobilenext artifact list <session-id>`; artifacts are deleted when they expire"},
 
-		"device_provisioning":     {exit: exitConflict, hint: "wait until `mobilenext device list` no longer shows it as allocating"},
+		"device_provisioning":     {exit: exitConflict, hint: hintStillStarting},
 		"device_unavailable":      {exit: exitConflict, hint: "try again; if it keeps failing, release the device and allocate another"},
 		"file_not_ready":          {exit: exitConflict, hint: "run `mobilenext file get <file-id>` to see its status"},
 		"no_device_available":     {exit: exitConflict, hint: hintModels},
@@ -213,7 +229,7 @@ func apiOutcomes() map[string]outcome {
 		"file_too_large":         {exit: exitLimit},
 		"storage_quota_exceeded": {exit: exitLimit, hint: "run `mobilenext file delete <file-id>` on files you no longer need"},
 
-		"queue_timeout":  {exit: exitTimeout, hint: "run `mobilenext device allocate` again with a longer --timeout, at most 1h"},
+		"queue_timeout":  {exit: exitTimeout, hint: hintLongerTimeout},
 		"device_timeout": {exit: exitTimeout, hint: "run `mobilenext device snapshot` to see what state the device is in"},
 
 		"readwrite_required": {exit: exitFailure, hint: "ask an admin of your organization for read/write access"},

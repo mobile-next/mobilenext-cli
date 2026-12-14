@@ -8,7 +8,7 @@ import (
 )
 
 // ErrRepeatedCursor stops a listing whose server keeps answering the same page.
-var ErrRepeatedCursor = errors.New("the API returned the same page cursor twice")
+var ErrRepeatedCursor = errors.New("the API returned the same page twice")
 
 // Page is one page of a list.
 type Page[T any] struct {
@@ -34,6 +34,7 @@ type Fetch[T any] func(ctx context.Context, page PageRequest) (*Page[T], error)
 // FetchAll follows every page from first and returns them as one.
 func FetchAll[T any](ctx context.Context, first PageRequest, fetch Fetch[T]) (*Page[T], error) {
 	all := &Page[T]{Object: "list", Data: []T{}}
+	seen := map[string]bool{first.Cursor: true}
 	for request := first; ; {
 		page, err := fetch(ctx, request)
 		if err != nil {
@@ -43,9 +44,10 @@ func FetchAll[T any](ctx context.Context, first PageRequest, fetch Fetch[T]) (*P
 		if page.NextCursor == "" {
 			return all, nil
 		}
-		if page.NextCursor == request.Cursor {
+		if seen[page.NextCursor] {
 			return nil, ErrRepeatedCursor
 		}
+		seen[page.NextCursor] = true
 		request.Cursor = page.NextCursor
 	}
 }

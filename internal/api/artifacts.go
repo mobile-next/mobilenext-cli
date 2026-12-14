@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -64,7 +65,23 @@ func (c *Client) DeleteArtifact(ctx context.Context, sessionID, id string) error
 	return c.do(ctx, http.MethodDelete, artifactPath(sessionID, id), nil, nil, nil)
 }
 
-// DownloadArtifact writes an artifact's bytes to w.
-func (c *Client) DownloadArtifact(ctx context.Context, sessionID, id string, w io.Writer) error {
-	return c.download(ctx, artifactPath(sessionID, id)+"/download", w)
+// DownloadArtifact writes an artifact's bytes to w and checks how many there are.
+func (c *Client) DownloadArtifact(ctx context.Context, sessionID string, artifact *Artifact, w io.Writer) error {
+	count := &countingWriter{}
+	if err := c.download(ctx, artifactPath(sessionID, artifact.ID)+"/download", io.MultiWriter(w, count)); err != nil {
+		return err
+	}
+	if count.bytes != artifact.Size {
+		return fmt.Errorf("%w: got %d bytes of %d", ErrIncomplete, count.bytes, artifact.Size)
+	}
+	return nil
+}
+
+type countingWriter struct {
+	bytes int64
+}
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	w.bytes += int64(len(p))
+	return len(p), nil
 }

@@ -121,9 +121,7 @@ func resolve(ctx context.Context, control *api.Control, targets []target) ([]api
 		}
 		element := findRef(elements, place.ref)
 		if element == nil {
-			return nil, withHint(
-				fmt.Errorf("%w: %s", errStaleRef, place.ref), "the screen changed; run `mobilenext device snapshot` for new refs",
-			)
+			return nil, fmt.Errorf("%w: %s", errStaleRef, place.ref)
 		}
 		points[i] = element.Rect.Center()
 	}
@@ -215,10 +213,10 @@ func checkGesture(durations ...time.Duration) error {
 		if duration < 0 {
 			return usagef("a duration cannot be negative")
 		}
-		total += duration
-	}
-	if total > maxGesture {
-		return usagef("a gesture can take at most %s", maxGesture)
+		// Checked one by one, so that the sum cannot overflow.
+		if total += min(duration, maxGesture+1); total > maxGesture {
+			return usagef("a gesture can take at most %s", maxGesture)
+		}
 	}
 	return nil
 }
@@ -289,6 +287,9 @@ func newPinchCmd(env *runtimeEnv) *cobra.Command {
 			}
 			if err := checkGesture(duration); err != nil {
 				return err
+			}
+			if distance < 0 {
+				return usagef("--distance cannot be negative")
 			}
 			pinch := func(control *api.Control, center *api.Point) error {
 				return control.Pinch(cmd.Context(), center, args[0], distance, duration.Milliseconds())

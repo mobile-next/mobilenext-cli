@@ -32,6 +32,8 @@ type fakeAPI struct {
 
 	mu       sync.Mutex
 	requests []recordedRequest
+	// onRequest, when set, is told of each request before it is answered.
+	onRequest func(route string)
 }
 
 type recordedRequest struct {
@@ -51,6 +53,9 @@ func newFakeAPI(t *testing.T, routes map[string]http.HandlerFunc) *fakeAPI {
 			route, r.URL.RawQuery, r.Header.Get("Authorization"), string(body), r.ContentLength,
 		})
 		fake.mu.Unlock()
+		if fake.onRequest != nil {
+			fake.onRequest(route)
+		}
 		if handler, found := routes[route]; found {
 			handler(w, r)
 			return

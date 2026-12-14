@@ -124,7 +124,7 @@ JSON: {"id","path","bytes"}`,
 			}
 			return flags.save(env, &download{
 				id: artifact.ID, name: artifact.Name, size: artifact.Size,
-				write: func(w io.Writer) error { return client.DownloadArtifact(cmd.Context(), args[0], args[1], w) },
+				write: func(w io.Writer) error { return client.DownloadArtifact(cmd.Context(), args[0], artifact, w) },
 			})
 		},
 	}
