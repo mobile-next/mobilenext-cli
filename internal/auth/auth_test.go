@@ -211,6 +211,16 @@ func TestAMachineWithoutAKeyring(t *testing.T) {
 	}
 }
 
+func TestALoginFromBeforeNotesIsNoted(t *testing.T) {
+	store := newTestStore(t)
+	must(t, keyring.Set(keyringService, "host", wantToken))
+	expectSource(t, store, SourceKeyring)
+	keyring.MockInitWithError(errLocked)
+	if err := store.Delete("host"); !errors.Is(err, errLocked) {
+		t.Fatalf("logout hid that the keyring has a token: %v", err)
+	}
+}
+
 func TestAFailedLoginKeepsTheOldOne(t *testing.T) {
 	store := newTestStore(t)
 	must(t, store.SaveToFile("host", wantToken))

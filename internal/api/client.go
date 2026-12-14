@@ -18,6 +18,8 @@ const (
 	// DefaultBaseURL is the production API.
 	DefaultBaseURL = "https://app.mobilenext.ai"
 
+	schemeHTTPS = "https"
+
 	requestTimeout = 60 * time.Second
 	// completeTimeout covers the server reading back and hashing a whole upload.
 	completeTimeout = 10 * time.Minute
@@ -86,7 +88,7 @@ func ParseBaseURL(raw string) (*url.URL, error) {
 }
 
 func isSafeTransport(u *url.URL) bool {
-	if u.Scheme == "https" {
+	if u.Scheme == schemeHTTPS {
 		return true
 	}
 	if u.Scheme != "http" {

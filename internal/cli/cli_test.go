@@ -86,6 +86,8 @@ type terminal struct {
 	env         map[string]string
 	stdin       string
 	interactive bool
+	// slow pauses long enough between checks for a timeout to pass.
+	slow bool
 }
 
 type result struct {
@@ -103,12 +105,16 @@ func (tt terminal) run(args ...string) result {
 
 func (tt terminal) runContext(ctx context.Context, args ...string) result {
 	var stdout, stderr bytes.Buffer
+	pollInterval := time.Millisecond
+	if tt.slow {
+		pollInterval = 100 * time.Millisecond
+	}
 	exit := Run(ctx, Streams{
 		In: strings.NewReader(tt.stdin), Out: &stdout, Err: &stderr,
 		InTerminal: tt.interactive, OutTerminal: tt.interactive, ErrTerminal: tt.interactive,
 		Getenv: func(name string) string { return tt.env[name] },
 
-		pollInterval: time.Millisecond,
+		pollInterval: pollInterval,
 	}, "test", args)
 	return result{exit: exit, stdout: stdout.String(), stderr: stderr.String()}
 }

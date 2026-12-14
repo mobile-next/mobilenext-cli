@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ const (
 	stdoutPath = "-"
 	// newFileMode is for everyone, less the user's umask, like any file a program makes.
 	newFileMode = 0o666
+	ownerWrite  = 0o200
 )
 
 var errUnsafeFilename = errors.New("the stored filename cannot be used here; pass --output")
@@ -98,11 +100,11 @@ func errExists(path string) error {
 	return withHint(usagef("%s already exists", path), "pass --force to replace it, or --output to save elsewhere")
 }
 
-// writeAtomically writes next to path and renames, so path never holds part of a file or
-// bytes that failed a check. Unless replace is set, it never takes the place of a file, also
-// not one that appeared while it was writing.
+// writeAtomically writes next to path and then puts the file in place, so path never holds part
+// of a file or bytes that failed a check. Unless replace is set, it never takes the place of a
+// file, also not one that appeared while it was writing.
 func writeAtomically(path string, replace bool, write func(w io.Writer) error) error {
-	temp, err := os.CreateTemp(filepath.Dir(path), ".mobilenext-*")
+	temp, err := createBeside(path)
 	if err != nil {
 		return fmt.Errorf("save file: %w", err)
 	}
@@ -111,40 +113,44 @@ func writeAtomically(path string, replace bool, write func(w io.Writer) error) e
 	if err := errors.Join(write(temp), temp.Close()); err != nil {
 		return fmt.Errorf("save file: %w", err)
 	}
-
-	mode, claimed, err := claim(path, replace)
-	if err != nil {
-		return err
+	if replace {
+		err = os.Rename(temp.Name(), path)
+	} else {
+		err = placeNew(temp.Name(), path)
 	}
-	if err := errors.Join(os.Chmod(temp.Name(), mode), os.Rename(temp.Name(), path)); err != nil {
-		if claimed {
-			_ = os.Remove(path)
-		}
+	if errors.Is(err, fs.ErrExist) && !replace {
+		return errExists(path)
+	}
+	if err != nil {
 		return fmt.Errorf("save file: %w", err)
 	}
 	return nil
 }
 
-// claim makes sure path may be written, and returns the mode the file should have: its own
-// when it is replaced, else what the user's umask allows. It reports whether it made an empty
-// file to hold the place.
-func claim(path string, replace bool) (fs.FileMode, bool, error) {
-	if replace {
-		if info, err := os.Stat(path); err == nil {
-			return info.Mode().Perm(), false, nil
-		}
+// createBeside makes a hidden file next to path with the mode path will have: that of the file
+// it replaces, or what the user's umask allows. Setting it here means there is no later step
+// that could fail, or leave a private file readable for a moment.
+func createBeside(path string) (*os.File, error) {
+	mode := fs.FileMode(newFileMode)
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		mode = info.Mode().Perm() | ownerWrite
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, newFileMode) //nolint:gosec // The user names the file.
-	if errors.Is(err, fs.ErrExist) && !replace {
-		return 0, false, errExists(path)
+	name := filepath.Join(filepath.Dir(path), ".mobilenext-"+rand.Text())
+	return os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode) //nolint:gosec,wrapcheck // A new name; wrapped by the caller.
+}
+
+// placeNew gives the file at temp the name path, or fails with fs.ErrExist.
+func placeNew(temp, path string) error {
+	// A link is made whole or not at all, and never over something else.
+	err := os.Link(temp, path)
+	if err == nil || errors.Is(err, fs.ErrExist) {
+		return err //nolint:wrapcheck // Wrapped by the caller.
 	}
+	// Some file systems, such as exFAT, have no links. An empty file holds the name there.
+	holder, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, newFileMode) //nolint:gosec // The user names the file.
 	if err != nil {
-		return 0, false, fmt.Errorf("save file: %w", err)
+		return err //nolint:wrapcheck // Wrapped by the caller.
 	}
-	info, statErr := file.Stat()
-	if err := errors.Join(statErr, file.Close()); err != nil {
-		_ = os.Remove(path)
-		return 0, false, fmt.Errorf("save file: %w", err)
-	}
-	return info.Mode().Perm(), true, nil
+	_ = holder.Close()
+	return os.Rename(temp, path) //nolint:wrapcheck // Wrapped by the caller.
 }

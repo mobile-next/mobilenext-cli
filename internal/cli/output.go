@@ -46,10 +46,10 @@ func (e *runtimeEnv) notify(message string) {
 	_, _ = fmt.Fprintln(e.Err, message)
 }
 
-// progress writes a line for a person who is waiting. A program reading stderr does not get
-// it, so that it finds only warnings and the error there.
+// progress writes a line for a person who is waiting. It only goes to a terminal, so that a
+// program or a log finds just warnings and the error on stderr.
 func (e *runtimeEnv) progress(message string) {
-	if e.ErrTerminal || !e.wantsJSON() {
+	if e.ErrTerminal {
 		e.notify(message)
 	}
 }

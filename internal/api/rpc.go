@@ -52,6 +52,9 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 	if out == nil {
 		return nil
 	}
+	if len(response.Result) == 0 || string(response.Result) == "null" {
+		return fmt.Errorf("%w: %s without a result", errBadAnswer, method)
+	}
 	if err := json.Unmarshal(response.Result, out); err != nil {
 		return fmt.Errorf("decode the %s result: %w", method, err)
 	}

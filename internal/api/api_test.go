@@ -136,3 +136,41 @@ func TestFetchAllStopsOnACycleOfPages(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestARedirectedUploadIsNotASuccess(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+		}
+	})
+	request := transferRequest{method: http.MethodPut, url: client.base.String(), body: strings.NewReader("app"), size: 3}
+	if err := client.transfer(t.Context(), request, io.Discard); !errors.Is(err, ErrStorage) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// slowWriter is a program on the other end of a pipe that takes its time.
+type slowWriter struct{}
+
+func (slowWriter) Write(p []byte) (int, error) {
+	time.Sleep(150 * time.Millisecond)
+	return len(p), nil
+}
+
+func TestASlowReaderOfADownloadIsNotAStall(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "bytes") })
+	client.stallTimeout = 100 * time.Millisecond
+	request := transferRequest{method: http.MethodGet, url: client.base.String()}
+	if err := client.transfer(t.Context(), request, slowWriter{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPlaceInLineNeedsAnID(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"object":"queued_allocation","position":1}`)
+	})
+	if _, err := client.AllocateDevice(t.Context(), "s", AllocateRequest{}); !errors.Is(err, errBadAnswer) {
+		t.Fatalf("err = %v", err)
+	}
+}

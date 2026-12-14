@@ -148,7 +148,7 @@ func TestADeviceOfAnotherOrganizationIsNeverTheDefault(t *testing.T) {
 func TestAnAllocationIDKeepsWorkingOnceTheDeviceRuns(t *testing.T) {
 	results := answers{
 		"devices.list":  {devicesJSON(deviceJSON(serial, "online"))},
-		"fleet.release": {`{"status":"ok"}`}, "device.io.tap": {`{"status":"ok"}`},
+		"fleet.release": {"error:-32020", `{"status":"ok"}`}, "device.io.tap": {`{"status":"ok"}`},
 	}
 	fake, user := deviceAPI(t, results)
 	for _, args := range [][]string{{"device", "io", "tap", "1,2", "--device", allocationID}, {"device", "release", allocationID}} {
@@ -195,7 +195,7 @@ func TestAFailedUploadNamesTheFileItLeftBehind(t *testing.T) {
 	})
 	got := loggedIn(fake).run("file", "upload", writeApp(t, "shop.apk"))
 	got.expectExit(t, exitFailure)
-	expectContains(t, got.stderr, "`mobilenext file delete "+fileID+"`")
+	expectContains(t, got.stderr, "`mobilenext file get "+fileID+"`")
 }
 
 func TestAllocateGivesTheDeviceBackAfterAnyFailure(t *testing.T) {
@@ -230,6 +230,65 @@ func TestAllocateGivesTheDeviceBackAfterAnyFailure(t *testing.T) {
 			t.Errorf("%s: last sent %s %v, want a release of %s", name, last.Method, last.Params, tt.want)
 		}
 	}
+}
+
+func TestAllocateNeverGivesBackADeviceItCannotName(t *testing.T) {
+	nameless := `{"id":"someone-elses","state":"online"}`
+	sibling := strings.Replace(deviceJSON("sibling", "online"), allocationID, queueID, 1)
+	for name, tt := range map[string]struct {
+		devices string
+		args    []string
+	}{
+		"no id, and a session of the user's own": {devicesJSON(nameless, sibling), []string{"--session", sessionID}},
+		"no id, and two devices in the session":  {devicesJSON(deviceJSON(serial, "online"), sibling), nil},
+	} {
+		fake, user := allocateAPI(t, answers{"devices.list": {tt.devices}, "fleet.release": {`{"status":"ok"}`}}, `{}`)
+		got := user.run(append([]string{"device", "allocate", "--platform", "ios"}, tt.args...)...)
+		expectContains(t, got.stderr, "could not confirm")
+		for _, call := range fake.rpcCalls(t) {
+			if call.Method == "fleet.release" {
+				t.Errorf("%s: released %v", name, call.Params["deviceId"])
+			}
+		}
+	}
+}
+
+func TestARefusalStaysTheErrorWhenTheCleanupOutlastsTheTimeout(t *testing.T) {
+	_, user := allocateAPI(t, answers{"devices.list": {"error:-32003"}, "fleet.release": {"error:-32003"}}, startingAnswer)
+	user.slow = true
+	got := user.run("device", "allocate", "--platform", "ios", "--timeout", "300ms")
+	expectContains(t, got.stderr, `"code":"forbidden"`)
+}
+
+func TestATeammatesSessionDoesNotHideADevice(t *testing.T) {
+	theirs := strings.ReplaceAll(deviceJSON("second", "online"), sessionID, queueID)
+	found := activeSession()
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"POST /rpc":                         rpc(answers{"devices.list": {devicesJSON(deviceJSON(serial, "online"), theirs)}}),
+		"GET /api/v1/sessions/" + sessionID: found,
+		"GET /api/v1/sessions/" + queueID:   found,
+	})
+	got := loggedIn(fake).run("device", "app", "uninstall", "com.acme")
+	got.expectExit(t, exitUsage)
+	expectContains(t, got.stderr, "several devices")
+}
+
+func TestAnAllocationTheListLeavesOutCanStillBeReleased(t *testing.T) {
+	fake, user := deviceAPI(t, answers{"devices.list": {noDevices}, "fleet.release": {`{"status":"ok"}`}})
+	user.run("device", "release", allocationID).expectExit(t, exitOK)
+	if id := fake.lastRPC(t).Params["deviceId"]; id != allocationID {
+		t.Fatalf("released %v", id)
+	}
+}
+
+func TestForceReplacesALinkThatLeadsNowhere(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Symlink("gone", "shop.apk"); err != nil {
+		t.Skip("no symlinks here")
+	}
+	user := loggedIn(downloadAPI(t, appBytes))
+	user.run("file", "download", fileID).expectExit(t, exitUsage)
+	user.run("file", "download", fileID, "--force").expectExit(t, exitOK)
 }
 
 func TestAllocateWarnsWhenItCannotTell(t *testing.T) {

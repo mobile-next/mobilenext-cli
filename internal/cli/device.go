@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -133,22 +133,57 @@ func findDevice(ctx context.Context, client *api.Client, id string) (*api.Device
 }
 
 // onlyRunningHere leaves out devices of the caller's other organizations, which the server
-// lists too. One of those has to be named to be acted on.
+// lists too. One of those has to be named to be acted on, and so does one whose organization
+// is not known.
 func onlyRunningHere(ctx context.Context, client *api.Client, devices []api.Device) (*api.Device, error) {
 	if len(devices) == 0 {
 		return nil, errNoDevice
 	}
-	active, err := client.ListSessions(ctx, api.SessionFilter{Mine: true, Active: true}, api.PageRequest{Limit: maxPageSize})
-	if err != nil {
-		return nil, err
-	}
-	here := make([]api.Device, 0, len(devices))
+	candidates := make([]api.Device, 0, len(devices))
 	for i := range devices {
-		if slices.ContainsFunc(active.Data, func(session api.Session) bool { return session.ID == devices[i].SessionID }) {
-			here = append(here, devices[i])
+		if !isRunning(&devices[i]) {
+			continue
+		}
+		here, err := isHere(ctx, client, devices[i].SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if here {
+			candidates = append(candidates, devices[i])
 		}
 	}
-	return onlyRunning(here)
+	device, err := onlyRunning(candidates)
+	if err == nil && device.SessionID == "" {
+		return nil, withHint(usagef("it is not known which organization your device is in"), "name it with --device "+device.ID)
+	}
+	return device, err
+}
+
+// isHere reports whether a session is in the organization of the login. An unknown session
+// counts, so that it makes a choice ambiguous instead of disappearing from it.
+func isHere(ctx context.Context, client *api.Client, sessionID string) (bool, error) {
+	if sessionID == "" {
+		return true, nil
+	}
+	_, err := client.GetSession(ctx, sessionID)
+	if apiErr, fromAPI := errors.AsType[*api.Error](err); fromAPI && apiErr.Status == http.StatusNotFound {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// releaseByID releases a device by its serial or its allocation id. The server only knows
+// the allocation id while the device is starting, so after that it is looked up.
+func releaseByID(ctx context.Context, client *api.Client, id string) (*api.ReleasedDevice, error) {
+	released, err := client.ReleaseDevice(ctx, id)
+	if err == nil || !isUUID(id) {
+		return released, err
+	}
+	device, findErr := findDevice(ctx, client, id)
+	if findErr != nil || device.ID == id {
+		return nil, err
+	}
+	return client.ReleaseDevice(ctx, device.ID)
 }
 
 func onlyRunning(devices []api.Device) (*api.Device, error) {
@@ -304,16 +339,15 @@ JSON: {"id","released","durationSeconds"}`,
 				return err
 			}
 			id := env.deviceArg(args)
-			// The server also releases a device it has lost track of, by its serial, so a
-			// serial does not have to be listed.
-			if id == "" || isUUID(id) {
-				device, err := findDevice(cmd.Context(), client, id)
+			if id == "" {
+				device, err := findDevice(cmd.Context(), client, "")
 				if err != nil {
 					return err
 				}
 				id = device.ID
 			}
-			released, err := client.ReleaseDevice(cmd.Context(), id)
+			// A serial is not looked up: the server also releases a device it lost track of.
+			released, err := releaseByID(cmd.Context(), client, id)
 			if err != nil {
 				return err
 			}
@@ -396,6 +430,9 @@ JSON: {"file","status","bundleId","launched"}`,
 			if err != nil {
 				return err
 			}
+			if !isRunning(device) {
+				return errStillStarting
+			}
 			if device.Platform == platformIOS {
 				return withHint(
 					fmt.Errorf("%w: a running iPhone cannot take an app", errWrongPlatform),
@@ -469,8 +506,7 @@ func (e *runtimeEnv) upload(ctx context.Context, client *api.Client, path string
 	opts.OnTransfer = func(size int64) { e.progress("Uploading " + formatSize(size) + "...") }
 	file, err := client.UploadFile(ctx, path, opts)
 	if failed, found := errors.AsType[*api.UploadError](err); found && !errors.Is(err, api.ErrFileRejected) {
-		return nil, withHint(err, "run the same command again to finish the upload, or `mobilenext file delete "+
-			failed.FileID+"` to free its storage")
+		return nil, withHint(err, "run the same command again to finish it; `mobilenext file get "+failed.FileID+"` shows how far it got")
 	}
 	return file, err
 }

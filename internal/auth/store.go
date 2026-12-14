@@ -120,6 +120,10 @@ func (s *Store) Load(host string) (Credential, error) {
 	token, err := keyringGet(host)
 	switch {
 	case err == nil:
+		if !saved.Keyring {
+			// Noted for logout. Failing to is no reason to refuse the token.
+			_ = s.write(host, record{Keyring: true})
+		}
 		return Credential{Token: token, Source: SourceKeyring}, nil
 	case errors.Is(err, keyring.ErrNotFound) || !saved.Keyring:
 		return Credential{}, ErrNotLoggedIn
@@ -139,7 +143,8 @@ func (s *Store) SaveToKeyring(host, token string) error {
 		return err
 	}
 	if err := keyringSet(host, token); err != nil {
-		if !errors.Is(err, errKeyringTimeout) {
+		// After these two the token may be in the keyring all the same.
+		if !errors.Is(err, errKeyringTimeout) && !errors.Is(err, errNotStored) {
 			err = errors.Join(err, s.write(host, previous))
 		}
 		return fmt.Errorf("store the token in the OS keyring (without one, use --insecure-storage): %w", err)
@@ -170,9 +175,7 @@ func (s *Store) SaveToFile(host, token string) error {
 	if err := s.write(host, saved); err != nil {
 		return err
 	}
-	if !saved.Keyring {
-		return nil
-	}
+	// Also without a note of one: this machine may have no keyring, or one from before notes.
 	if err := keyringDelete(host); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 		// The login itself worked, and the record still says the keyring has a token, so
 		// logout will try again.

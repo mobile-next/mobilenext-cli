@@ -184,6 +184,9 @@ type transferRequest struct {
 	size int64
 }
 
+// watcher wraps a reader of a transfer, so that a transfer that stops moving is noticed.
+type watcher func(source io.Reader, uploading bool) io.Reader
+
 // transfer sends a request to a presigned link and writes the answer to w. How long it may
 // take depends on the size of the file, so it only ends when nothing moves any more.
 func (c *Client) transfer(ctx context.Context, request transferRequest, w io.Writer) error {
@@ -191,8 +194,14 @@ func (c *Client) transfer(ctx context.Context, request transferRequest, w io.Wri
 	defer cancel(nil)
 	watchdog := time.AfterFunc(c.stallTimeout, func() { cancel(ErrStalled) })
 	defer watchdog.Stop()
-	watch := func(source io.Reader) io.Reader {
-		return &watchedReader{source: source, alive: func() { watchdog.Reset(c.stallTimeout) }}
+	restart := func() { watchdog.Reset(c.stallTimeout) }
+	watch := func(source io.Reader, uploading bool) io.Reader {
+		if uploading {
+			// What was read is being sent, and the answer is waited for after the last of it.
+			return &watchedReader{source: source, before: func() {}, after: restart}
+		}
+		// Only storage is timed. Whoever takes the bytes, such as a pipe, may be slow.
+		return &watchedReader{source: source, before: restart, after: func() { watchdog.Stop() }}
 	}
 
 	err := c.exchange(ctx, request, w, watch)
@@ -202,14 +211,14 @@ func (c *Client) transfer(ctx context.Context, request transferRequest, w io.Wri
 	return err
 }
 
-func (c *Client) exchange(ctx context.Context, request transferRequest, w io.Writer, watch func(io.Reader) io.Reader) error {
+func (c *Client) exchange(ctx context.Context, request transferRequest, w io.Writer, watch watcher) error {
 	target, err := url.Parse(request.url)
 	if err != nil || !isSafeTransport(target) {
 		return errUnsafeURL
 	}
 	var body io.Reader
 	if request.body != nil {
-		body = watch(request.body)
+		body = watch(request.body, true)
 	}
 	req, err := http.NewRequestWithContext(ctx, request.method, target.String(), body)
 	if err != nil {
@@ -235,7 +244,7 @@ func (c *Client) exchange(ctx context.Context, request transferRequest, w io.Wri
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w: HTTP %d", ErrStorage, resp.StatusCode)
 	}
-	if _, err := io.Copy(w, watch(resp.Body)); err != nil {
+	if _, err := io.Copy(w, watch(resp.Body, false)); err != nil {
 		return fmt.Errorf("transfer file: %w", err)
 	}
 	return nil
@@ -248,25 +257,28 @@ func checkStorageRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return errTooManyRedirects
 	}
-	if !isSafeTransport(req.URL) {
+	// Go repeats a redirected upload as a GET, which would look like it had worked.
+	if via[0].Method != http.MethodGet {
+		return http.ErrUseLastResponse
+	}
+	// http to this machine is for local development, and does not follow from https.
+	if !isSafeTransport(req.URL) || (via[0].URL.Scheme == schemeHTTPS && req.URL.Scheme != schemeHTTPS) {
 		return errUnsafeURL
 	}
 	req.Header.Del("Referer")
 	return nil
 }
 
-// watchedReader reports every read that moved something.
 type watchedReader struct {
 	source io.Reader
-	alive  func()
+	before func()
+	after  func()
 }
 
 func (r *watchedReader) Read(p []byte) (int, error) {
-	n, err := r.source.Read(p)
-	if n > 0 {
-		r.alive()
-	}
-	return n, err //nolint:wrapcheck // io.Reader must return io.EOF as it is.
+	r.before()
+	defer r.after()
+	return r.source.Read(p) //nolint:wrapcheck // io.Reader must return io.EOF as it is.
 }
 
 // uploadFilename returns path's name with the characters the API refuses replaced.

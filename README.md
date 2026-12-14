@@ -33,7 +33,9 @@ Device commands act on `--device`, else `$MOBILENEXT_DEVICE`, else your only dev
 
 Set `MOBILENEXT_TOKEN` to an API key instead of logging in.
 
-Output is JSON when piped, or with `--json`, and `--jq` filters it. Errors are then JSON on
+Output is JSON when piped, or with `--json`, and `--jq` filters it. The exceptions are
+`device snapshot`, `docs` and `auth token`, which print text, and `--output -`, which writes
+the bytes of a file. Errors are then JSON on
 stderr: `{"error":{"code","message","hint"}}`, where `hint` says what to run next.
 The error is the last line; a warning can come before it, and progress is only shown in a
 terminal. `mobilenext --help` lists the exit codes, and `mobilenext docs --full` prints the whole

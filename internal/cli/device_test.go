@@ -88,14 +88,14 @@ func rpc(results answers) http.HandlerFunc {
 	}
 }
 
-// activeSession answers that the organization has one session with a device.
+// activeSession answers that the session of the test's devices is in this organization.
 func activeSession() http.HandlerFunc {
-	return respond(http.StatusOK, `{"object":"list","data":[{"id":"`+sessionID+`","devices":[]}]}`)
+	return respond(http.StatusOK, `{"id":"`+sessionID+`","devices":[]}`)
 }
 
 func deviceAPI(t *testing.T, results answers) (*fakeAPI, terminal) {
 	t.Helper()
-	fake := newFakeAPI(t, map[string]http.HandlerFunc{"POST /rpc": rpc(results), "GET /api/v1/sessions": activeSession()})
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{"POST /rpc": rpc(results), "GET /api/v1/sessions/" + sessionID: activeSession()})
 	return fake, loggedIn(fake)
 }
 
@@ -416,7 +416,7 @@ func TestAllocateGivesTheDeviceBackWhenItGivesUp(t *testing.T) {
 	}
 
 	fake, user := allocateAPI(t, results(), startingAnswer)
-	got := user.run("device", "allocate", "--platform", "ios", "--timeout", "50ms")
+	got := user.run("device", "allocate", "--platform", "ios", "--timeout", "500ms")
 	got.expectExit(t, exitTimeout)
 	expectContains(t, got.stderr, "in time")
 	expectReleased(t, fake)
@@ -448,7 +448,7 @@ func expectReleased(t *testing.T, fake *fakeAPI) {
 
 func TestAllocateLeavesTheLineWhenItGivesUp(t *testing.T) {
 	fake, user := allocateAPI(t, answers{"devices.list": {noDevices}}, queuedAnswer)
-	user.run("device", "allocate", "--platform", "ios", "--timeout", "50ms").expectExit(t, exitTimeout)
+	user.run("device", "allocate", "--platform", "ios", "--timeout", "500ms").expectExit(t, exitTimeout)
 	expectContains(t, fake.routes(), "DELETE /api/v1/queued-allocations/"+queueID)
 }
 
@@ -458,9 +458,10 @@ func TestInstallUploadsAPathAndInstallsItOnTheSessionsDevice(t *testing.T) {
 		"POST /rpc": rpc(answers{
 			"devices.list": {strings.ReplaceAll(devicesJSON(deviceJSON(serial, "online")), `"ios"`, `"android"`)},
 		}),
-		"GET /api/v1/sessions": activeSession(),
-		"POST /api/v1/files":   respond(http.StatusOK, fileJSON("ready", "")),
-		install:                respond(http.StatusOK, `{"file":"`+fileID+`","status":"installed","bundleId":"com.acme.shop","launched":true}`),
+		"GET /api/v1/sessions/" + sessionID: activeSession(),
+		"POST /api/v1/files":                respond(http.StatusOK, fileJSON("ready", "")),
+		install: respond(http.StatusOK,
+			`{"file":"`+fileID+`","status":"installed","bundleId":"com.acme.shop","launched":true}`),
 	})
 	got := loggedIn(fake).run("device", "install", writeApp(t, "shop.apk"), "--launch", "--jq", ".bundleId")
 	if got.stdout != "com.acme.shop\n" {

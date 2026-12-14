@@ -206,6 +206,8 @@ type allocation struct {
 	// unanswered is true while the server may be acting on a request whose answer has not
 	// arrived: it keeps going after the CLI hangs up.
 	unanswered bool
+	// doubtful is true when there is most likely no device, but looking costs nothing.
+	doubtful bool
 }
 
 func (a *allocation) run(ctx context.Context, timeout time.Duration) (*api.Device, error) {
@@ -223,9 +225,12 @@ func (a *allocation) run(ctx context.Context, timeout time.Duration) (*api.Devic
 		return device, nil
 	}
 
+	// Decided before the cleanup, which can itself outlast the timeout.
+	timedOut := waiting.Err() != nil && ctx.Err() == nil
+	cancel()
 	// Whatever went wrong, nothing may be left running and billed.
 	a.abandon(ctx)
-	if waiting.Err() != nil && ctx.Err() == nil {
+	if timedOut {
 		return nil, fmt.Errorf("%w (%s)", errAllocateTimeout, timeout)
 	}
 	return nil, err
@@ -238,8 +243,10 @@ func (a *allocation) leaveLine(ctx context.Context) (*api.Device, error) {
 		a.unanswered = true
 		answer, err := a.client.AllocateDevice(ctx, a.sessionID, a.request)
 		if err != nil {
-			// A refusal is an answer: there is no device.
+			// A refusal is an answer: there is no device. With an app it can also mean that
+			// the device was there and the app did not install.
 			a.unanswered = !isRefusal(err)
+			a.doubtful = isRefusal(err) && len(a.request.InstallApps) > 0 && a.newSession
 			return nil, err
 		}
 		a.unanswered = false
@@ -297,8 +304,8 @@ func (a *allocation) waitUntilReady(ctx context.Context) (*api.Device, error) {
 				return nil, fmt.Errorf("%w: the server no longer lists it", errAllocateFailed)
 			}
 		case device.State == api.DeviceStateError:
-			// It never became a device, so there is nothing to give back.
-			a.allocationID = ""
+			// The server normally clears it away. Releasing it frees the slot if it did not.
+			a.doubtful = true
 			return nil, errAllocateFailed
 		case device.State == api.DeviceStateAllocating:
 			missed = 0
@@ -308,7 +315,12 @@ func (a *allocation) waitUntilReady(ctx context.Context) (*api.Device, error) {
 	}
 }
 
+// findAllocation returns nil for an empty id: the server leaves the id out for some devices,
+// and those are not a match.
 func findAllocation(devices []api.Device, allocationID string) *api.Device {
+	if allocationID == "" {
+		return nil
+	}
 	for i := range devices {
 		if devices[i].AllocationID == allocationID {
 			return &devices[i]
@@ -348,6 +360,10 @@ func (a *allocation) abandon(ctx context.Context) {
 		// A place that is not polled is dropped within a minute anyway.
 		_ = a.client.CancelQueuedAllocation(ctx, a.queueID)
 	}
+	if a.doubtful {
+		a.giveBack(ctx)
+		return
+	}
 	if a.allocationID == "" && !a.unanswered {
 		return
 	}
@@ -367,31 +383,27 @@ func (a *allocation) abandon(ctx context.Context) {
 // giveBack releases the attempt's device, and reports whether it did.
 func (a *allocation) giveBack(ctx context.Context) bool {
 	if a.allocationID != "" {
-		// This is the id of a device that is still starting.
-		if _, err := a.client.ReleaseDevice(ctx, a.allocationID); err == nil {
-			return true
-		}
+		_, err := releaseByID(ctx, a.client, a.allocationID)
+		return err == nil
+	}
+	// The answer with the id never came. Only a session that this attempt made, and that has
+	// just one device, says which device is meant.
+	if !a.newSession {
+		return false
 	}
 	devices, err := a.client.ListDevices(ctx)
 	if err != nil {
 		return false
 	}
-	device := findAllocation(devices, a.allocationID)
-	if a.allocationID == "" && a.newSession {
-		device = findInSession(devices, a.sessionID)
-	}
-	if device == nil {
-		return false
-	}
-	_, err = a.client.ReleaseDevice(ctx, device.ID)
-	return err == nil
-}
-
-func findInSession(devices []api.Device, sessionID string) *api.Device {
+	var found []string
 	for i := range devices {
-		if devices[i].SessionID == sessionID {
-			return &devices[i]
+		if devices[i].SessionID == a.sessionID {
+			found = append(found, devices[i].ID)
 		}
 	}
-	return nil
+	if len(found) != 1 {
+		return false
+	}
+	_, err = a.client.ReleaseDevice(ctx, found[0])
+	return err == nil
 }
