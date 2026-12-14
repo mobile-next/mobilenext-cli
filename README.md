@@ -42,6 +42,11 @@ reference on one page.
 file=$(mobilenext file upload ./app.apk --jq .id)
 ```
 
+## Releasing
+
+Push a tag such as `v1.0.0`. GitHub Actions runs the checks and publishes a release with one
+zip each for Linux, macOS and Windows, on amd64 and arm64. `make dist` builds the same zips.
+
 ## Development
 
 ```sh
@@ -58,3 +63,7 @@ the few that are off have their reason in `.golangci.yml`.
   cover: the methods are mobilecli's.
 - `internal/auth`: the login flows and the stored token.
 - `internal/cli`: the commands.
+
+## License
+
+[Apache 2.0](LICENSE)

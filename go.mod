@@ -2,6 +2,8 @@ module github.com/mobile-next/mobilenext-cli
 
 go 1.26.4
 
+toolchain go1.27.5
+
 require (
 	github.com/itchyny/gojq v0.12.20
 	github.com/spf13/cobra v1.10.2
