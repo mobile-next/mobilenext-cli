@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -125,7 +126,9 @@ func newSandboxListCmd(env *runtimeEnv) *cobra.Command {
 		Long: `List the running and starting sandboxes of your organization. Commands only run on the ones
 you allocated yourself.
 
-JSON: {"object":"list","data":[{"id","status","os","image","sessionId","allocatedBy","allocatedAt"}]}`,
+JSON: {"object":"list","data":[{"id","status","os","image","session","user","userName","userEmail",
+"createdAt"}]}. "session" is null for a sandbox that belongs to a chat. "user", "userName" and
+"userEmail" are there when the server sends them.`,
 		Example: `  mobilenext sandbox list --mine --jq '.data[].id'`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -137,10 +140,10 @@ JSON: {"object":"list","data":[{"id","status","os","image","sessionId","allocate
 			if err != nil {
 				return err
 			}
-			return printList(env, sandboxes, []string{"ID", "STATUS", "IMAGE", "ALLOCATED BY", "ALLOCATED"},
+			return printList(env, sandboxes, []string{"ID", "STATUS", "IMAGE", "USER", "CREATED"},
 				func(sandbox *api.Sandbox) []string {
 					return []string{
-						sandbox.ID, sandbox.Status, sandbox.Image, orDash(sandbox.AllocatedBy), formatTime(sandbox.AllocatedAt),
+						sandbox.ID, sandbox.Status, sandbox.Image, sandboxUser(sandbox), formatTime(sandbox.CreatedAt),
 					}
 				})
 		},
@@ -151,8 +154,12 @@ JSON: {"object":"list","data":[{"id","status","os","image","sessionId","allocate
 
 func newSandboxGetCmd(env *runtimeEnv) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "get [sandbox-id]",
-		Short:   "Show one sandbox",
+		Use:   "get [sandbox-id]",
+		Short: "Show one sandbox",
+		Long: `Show one sandbox.
+
+JSON: {"id","status","os","image","session","user","userName","userEmail","createdAt"}, as in
+` + "`mobilenext sandbox list`.",
 		Example: `  mobilenext sandbox get --jq .status`,
 		Args:    sandboxArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -183,9 +190,15 @@ func sandboxRows(sandbox *api.Sandbox) [][]string {
 		{"ID", sandbox.ID},
 		{"Status", sandbox.Status},
 		{"Image", sandbox.Image},
-		{"Session", sandbox.SessionID},
-		{"Allocated", formatTime(sandbox.AllocatedAt)},
+		{"Session", orDash(string(sandbox.Session))},
+		{"User", sandboxUser(sandbox)},
+		{"Created", formatTime(sandbox.CreatedAt)},
 	}
+}
+
+// sandboxUser prefers what a person recognises, like sessionUser.
+func sandboxUser(sandbox *api.Sandbox) string {
+	return orDash(cmp.Or(sandbox.UserEmail, string(sandbox.User)))
 }
 
 func newSandboxReleaseCmd(env *runtimeEnv) *cobra.Command {
@@ -210,10 +223,10 @@ JSON: {"id","released"}`,
 			if err != nil {
 				return err
 			}
-			if sandbox.SessionID == "" {
+			if sandbox.Session == "" {
 				return errNoSession
 			}
-			if err := client.ReleaseSandbox(cmd.Context(), sandbox.SessionID, sandbox.ID); err != nil {
+			if err := client.ReleaseSandbox(cmd.Context(), string(sandbox.Session), sandbox.ID); err != nil {
 				return err
 			}
 			return env.print(map[string]any{"id": sandbox.ID, "released": true}, [][]string{{"Released " + sandbox.ID + "."}})

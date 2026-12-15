@@ -38,7 +38,8 @@ to a minute. When none is free it waits in line.
 
 Ctrl-C, or running out of --timeout, gives back a sandbox that is still starting.
 
-JSON: {"id","status","os","image","sessionId","allocatedAt"}`,
+JSON: {"id","status","os","image","session","user","createdAt"}. "user" is null when the server does
+not send it.`,
 		Example: `  mobilenext sandbox allocate
   export ` + sandboxEnv + `=$(mobilenext sandbox allocate --jq .id)`,
 		Args: exactArgs(),
@@ -225,7 +226,7 @@ func (a *sandboxAllocation) onlySandbox(ctx context.Context) string {
 	}
 	found := ""
 	for i := range sandboxes {
-		if sandboxes[i].SessionID != a.sessionID {
+		if string(sandboxes[i].Session) != a.sessionID {
 			continue
 		}
 		if found != "" {

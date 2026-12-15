@@ -1,7 +1,9 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,17 +19,31 @@ const (
 	SandboxStatusReady = "ready"
 )
 
+// OptionalID is an id that can be missing: empty here, and null in JSON.
+type OptionalID string
+
+// MarshalJSON writes null for a missing id. Reading null already leaves it empty.
+func (id OptionalID) MarshalJSON() ([]byte, error) {
+	if id == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(string(id)) //nolint:wrapcheck // As json.Marshal would return it.
+}
+
 // Sandbox is a Mac allocated in the organization.
 type Sandbox struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
 	OS     string `json:"os"`
 	Image  string `json:"image"`
-	// SessionID is empty for a sandbox that a chat allocated outside a session.
-	SessionID string `json:"sessionId"`
-	// AllocatedBy is an email. Only a listing has it.
-	AllocatedBy string    `json:"allocatedBy,omitempty"`
-	AllocatedAt time.Time `json:"allocatedAt"`
+	// Session is empty for a sandbox that a chat allocated outside a session.
+	Session OptionalID `json:"session"`
+	// User is who allocated it. Servers that send AllocatedBy do not say.
+	User OptionalID `json:"user"`
+	// UserName and UserEmail are only in a listing.
+	UserName  string    `json:"userName,omitempty"`
+	UserEmail string    `json:"userEmail,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // SandboxAllocation is the answer to a request for a sandbox: the sandbox, or a place in line.
@@ -36,18 +52,34 @@ type SandboxAllocation struct {
 	Queued  *QueuePosition
 }
 
+// sandboxResponse is a sandbox as the server sends it, or a place in line for one.
 type sandboxResponse struct {
-	Object    string    `json:"object"`
-	ID        string    `json:"id"`
-	Status    string    `json:"status"`
-	Position  int       `json:"position"`
-	OS        string    `json:"os"`
-	Image     string    `json:"image"`
-	CreatedAt time.Time `json:"createdAt"`
+	Sandbox
+
+	Object   string `json:"object"`
+	Position int    `json:"position"`
+
+	// The names of older servers.
+	SessionID   OptionalID `json:"sessionId"`
+	AllocatedBy string     `json:"allocatedBy"`
+	AllocatedAt time.Time  `json:"allocatedAt"`
 }
 
-func (r *sandboxResponse) sandbox(sessionID string) *Sandbox {
-	return &Sandbox{ID: r.ID, Status: r.Status, OS: r.OS, Image: r.Image, SessionID: sessionID, AllocatedAt: r.CreatedAt}
+// sandbox returns the sandbox under the current names. The fallbacks to the older ones can go
+// once the backend that sends "session", "userEmail" and "createdAt" is deployed.
+func (r *sandboxResponse) sandbox() *Sandbox {
+	sandbox := r.Sandbox
+	sandbox.Session = cmp.Or(sandbox.Session, r.SessionID)
+	sandbox.UserEmail = cmp.Or(sandbox.UserEmail, r.AllocatedBy)
+	sandbox.CreatedAt = cmp.Or(sandbox.CreatedAt, r.AllocatedAt)
+	return &sandbox
+}
+
+// sandboxIn is sandbox for a route under a session, whose answer may leave the session out.
+func (r *sandboxResponse) sandboxIn(sessionID string) *Sandbox {
+	sandbox := r.sandbox()
+	sandbox.Session = cmp.Or(sandbox.Session, OptionalID(sessionID))
+	return sandbox
 }
 
 func sandboxPath(sessionID, id string) string {
@@ -58,11 +90,11 @@ func sandboxPath(sessionID, id string) string {
 // caller's.
 func (c *Client) ListSandboxes(ctx context.Context, mine bool) ([]Sandbox, error) {
 	// One sandbox is the default, so all of them have to be seen.
-	all, err := FetchAll(ctx, PageRequest{}, func(ctx context.Context, request PageRequest) (*Page[Sandbox], error) {
+	all, err := FetchAll(ctx, PageRequest{}, func(ctx context.Context, request PageRequest) (*Page[sandboxResponse], error) {
 		query := url.Values{}
 		request.apply(query)
 		setTrue(query, "mine", mine)
-		page := &Page[Sandbox]{}
+		page := &Page[sandboxResponse]{}
 		if err := c.get(ctx, "/api/v1/sandboxes", query, page); err != nil {
 			return nil, err
 		}
@@ -75,7 +107,11 @@ func (c *Client) ListSandboxes(ctx context.Context, mine bool) ([]Sandbox, error
 	if err != nil {
 		return nil, err
 	}
-	return all.Data, nil
+	sandboxes := make([]Sandbox, len(all.Data))
+	for i := range all.Data {
+		sandboxes[i] = *all.Data[i].sandbox()
+	}
+	return sandboxes, nil
 }
 
 // AllocateSandbox asks for a sandbox in a session. A queued request is repeated with its id
@@ -95,7 +131,7 @@ func (c *Client) AllocateSandbox(ctx context.Context, sessionID string, queue *Q
 	if response.Object == "queued_allocation" {
 		return &SandboxAllocation{Queued: &QueuePosition{ID: response.ID, Position: response.Position}}, nil
 	}
-	return &SandboxAllocation{Sandbox: response.sandbox(sessionID)}, nil
+	return &SandboxAllocation{Sandbox: response.sandboxIn(sessionID)}, nil
 }
 
 // GetSandbox returns a sandbox of a session, in any status.
@@ -104,7 +140,7 @@ func (c *Client) GetSandbox(ctx context.Context, sessionID, id string) (*Sandbox
 	if err := c.get(ctx, sandboxPath(sessionID, id), nil, response); err != nil {
 		return nil, err
 	}
-	return response.sandbox(sessionID), nil
+	return response.sandboxIn(sessionID), nil
 }
 
 // ReleaseSandbox deletes a sandbox, also one that is still starting.
