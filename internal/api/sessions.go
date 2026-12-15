@@ -2,22 +2,23 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"time"
 )
 
-// Session groups the devices, instances and chats of one piece of work.
+// Session groups the devices, sandboxes and chats of one piece of work.
 type Session struct {
-	ID        string          `json:"id"`
-	Object    string          `json:"object"`
-	Title     *string         `json:"title"`
-	User      string          `json:"user"`
-	UserName  *string         `json:"userName,omitempty"`
-	UserEmail string          `json:"userEmail,omitempty"`
-	Devices   []SessionDevice `json:"devices"`
-	Instances []Instance      `json:"instances,omitempty"`
-	Chats     []ChatRef       `json:"chats,omitempty"`
-	CreatedAt time.Time       `json:"createdAt"`
+	ID        string           `json:"id"`
+	Object    string           `json:"object"`
+	Title     *string          `json:"title"`
+	User      string           `json:"user"`
+	UserName  *string          `json:"userName,omitempty"`
+	UserEmail string           `json:"userEmail,omitempty"`
+	Devices   []SessionDevice  `json:"devices"`
+	Sandboxes []SessionSandbox `json:"sandboxes,omitempty"`
+	Chats     []ChatRef        `json:"chats,omitempty"`
+	CreatedAt time.Time        `json:"createdAt"`
 }
 
 // SessionDevice is one device allocation.
@@ -41,8 +42,26 @@ type DeviceInfo struct {
 	Serial string `json:"serial,omitempty"`
 }
 
-// Instance is a build machine allocated to a session.
-type Instance struct {
+// UnmarshalJSON also takes the sandboxes from "instances", their name in older servers, when
+// "sandboxes" is absent. That can go one release after every server sends "sandboxes".
+func (s *Session) UnmarshalJSON(data []byte) error {
+	type plain Session
+	decoded := struct {
+		*plain
+
+		Instances []SessionSandbox `json:"instances"`
+	}{plain: (*plain)(s)}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err //nolint:wrapcheck // As json.Unmarshal would return it.
+	}
+	if s.Sandboxes == nil {
+		s.Sandboxes = decoded.Instances
+	}
+	return nil
+}
+
+// SessionSandbox is a build machine allocated to a session.
+type SessionSandbox struct {
 	ID         string     `json:"id"`
 	Object     string     `json:"object"`
 	Status     string     `json:"status"`
@@ -54,7 +73,7 @@ type Instance struct {
 	ReleasedAt *time.Time `json:"releasedAt"`
 }
 
-// Machine is the compute behind an instance.
+// Machine is the compute behind a sandbox.
 type Machine struct {
 	Arch     string `json:"arch"`
 	CPUCores int    `json:"cpuCores"`

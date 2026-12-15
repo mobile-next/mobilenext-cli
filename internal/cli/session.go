@@ -18,7 +18,7 @@ func newSessionCmd(env *runtimeEnv) *cobra.Command {
 		Short: "See sessions and the devices in them",
 		Long: `See sessions and the devices in them.
 
-A session groups the devices, machines and chats of one piece of work.`,
+A session groups the devices, sandboxes and chats of one piece of work.`,
 	}
 	addCommands(cmd, newSessionListCmd(env), newSessionGetCmd(env))
 	return cmd
@@ -31,7 +31,7 @@ func newSessionListCmd(env *runtimeEnv) *cobra.Command {
 		Short: "List your organization's sessions",
 		Long: `List your organization's sessions, newest first.
 
-JSON: {"object":"list","data":[{"id","title","userEmail","devices","instances","createdAt",...}],"nextCursor"}`,
+JSON: {"object":"list","data":[{"id","title","userEmail","devices","sandboxes","createdAt",...}],"nextCursor"}`,
 		Example: `  mobilenext session list --mine --active
   mobilenext session list --days 7 --platform ios --all --json`,
 		Args: exactArgs(),
@@ -69,7 +69,7 @@ JSON: {"object":"list","data":[{"id","title","userEmail","devices","instances","
 func newSessionGetCmd(env *runtimeEnv) *cobra.Command {
 	return &cobra.Command{
 		Use:     "get <session-id>",
-		Short:   "Show one session with its devices and machines",
+		Short:   "Show one session with its devices and sandboxes",
 		Example: `  mobilenext session get 0b0c3c0e-8f0e-4c55-9d1c-8f2f7c1d2a3b --jq '.devices[].info.serial'`,
 		Args:    idArg("session-id"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -92,16 +92,16 @@ func sessionRows(session *api.Session) [][]string {
 		{"Title", orDash(deref(session.Title))},
 		{"User", sessionUser(session)},
 		{"Created", formatTime(session.CreatedAt)},
-	}, len(session.Devices)+len(session.Instances))
+	}, len(session.Devices)+len(session.Sandboxes))
 	for i := range session.Devices {
 		device := &session.Devices[i]
 		rows = append(rows, []string{"Device", strings.Join([]string{
 			deviceLabel(device), device.Status, "serial " + orDash(device.Info.Serial),
 		}, ", ")})
 	}
-	for i := range session.Instances {
-		instance := &session.Instances[i]
-		rows = append(rows, []string{"Machine", strings.Join([]string{instance.Image, instance.Status, instance.ID}, ", ")})
+	for i := range session.Sandboxes {
+		sandbox := &session.Sandboxes[i]
+		rows = append(rows, []string{"Sandbox", strings.Join([]string{sandbox.Image, sandbox.Status, sandbox.ID}, ", ")})
 	}
 	return rows
 }

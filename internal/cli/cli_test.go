@@ -237,6 +237,42 @@ func TestSessionListSendsItsFiltersAndFollowsEveryPage(t *testing.T) {
 	}
 }
 
+func TestASessionShowsItsSandboxesUnderEitherName(t *testing.T) {
+	const sandbox = `[{"id":"mac-1","status":"ready","image":"macos-26"}]`
+	session := func(fields string) string { return `{"id":"` + sessionID + `","devices":[],` + fields + `}` }
+	get, list := []string{"session", "get", sessionID}, []string{"session", "list"}
+	for name, tt := range map[string]struct {
+		body   string
+		args   []string
+		filter string
+	}{
+		"sandboxes":      {session(`"sandboxes":` + sandbox), get, ".sandboxes[].id"},
+		"instances":      {session(`"instances":` + sandbox), get, ".sandboxes[].id"},
+		"sandboxes wins": {session(`"sandboxes":` + sandbox + `,"instances":[{"id":"old"}]`), get, ".sandboxes[].id"},
+		"listed":         {`{"object":"list","data":[` + session(`"instances":`+sandbox) + `]}`, list, ".data[].sandboxes[].id"},
+	} {
+		fake := newFakeAPI(t, map[string]http.HandlerFunc{
+			"GET /api/v1/sessions/" + sessionID: respond(http.StatusOK, tt.body),
+			"GET /api/v1/sessions":              respond(http.StatusOK, tt.body),
+		})
+		if got := loggedIn(fake).run(append(tt.args, "--jq", tt.filter)...); got.stdout != "mac-1\n" {
+			t.Errorf("%s: stdout = %q", name, got.stdout)
+		}
+		if got := loggedIn(fake).run(tt.args...); strings.Contains(got.stdout, "instances") {
+			t.Errorf("%s: the output still says instances: %s", name, got.stdout)
+		}
+	}
+
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/sessions/" + sessionID: respond(http.StatusOK, session(`"instances":`+sandbox)),
+	})
+	person := loggedIn(fake)
+	person.interactive = true
+	table := person.run(get...).stdout
+	expectContains(t, table, "Sandbox ")
+	expectContains(t, table, " macos-26, ready, mac-1\n")
+}
+
 func TestAnEmptyListIsStillAJSONArray(t *testing.T) {
 	fake := newFakeAPI(t, map[string]http.HandlerFunc{"GET /api/v1/apps": respond(http.StatusOK, `{"object":"list","data":null}`)})
 	if got := loggedIn(fake).run("app", "list"); got.stdout != `{"object":"list","data":[]}`+"\n" {
