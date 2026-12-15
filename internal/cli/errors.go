@@ -166,6 +166,7 @@ func classifyLocal(err error) outcome {
 		{errSandboxStarting, outcome{exitConflict, "sandbox_provisioning", "wait until `mobilenext sandbox get` shows it as ready"}},
 		{errSandboxTimeout, outcome{exitTimeout, "allocate_timeout", hintLongerTimeout}},
 		{errSandboxFailed, outcome{exitFailure, "allocate_failed", "run `mobilenext sandbox allocate` again"}},
+		{errStopUnsure, outcome{exitTimeout, "stop_unconfirmed", "run `mobilenext sandbox exec ps -ax` to check before running it again"}},
 		{errExecTimeout, outcome{exitTimeout, codeTimeout, "run it again with a longer --timeout"}},
 		{errNotStarted, outcome{exitFailure, "command_not_started", "run `mobilenext sandbox exec df -h /tmp` to see how much space is free"}},
 		{errJobGone, outcome{exitFailure, "command_lost", ""}},

@@ -29,6 +29,10 @@ const (
 	downloadChunk = 320 << 10
 
 	executableBits = 0o111
+	// readableBits are those of the group and the others.
+	readableBits = 0o044
+	// ownerBits are always set: the user who pushes a file can read and replace it.
+	ownerBits = 0o600
 )
 
 var (
@@ -173,7 +177,7 @@ func pushFile(ctx context.Context, env *runtimeEnv, shell *api.Shell, from, to s
 	if err != nil {
 		return err
 	}
-	placed, err := placeFile(ctx, shell, dir, to, filepath.Base(from), digest, info.Mode().Perm()&executableBits != 0)
+	placed, err := placeFile(ctx, shell, dir, to, filepath.Base(from), digest, copyMode(info.Mode().Perm()))
 	if err != nil {
 		return err
 	}
@@ -209,21 +213,26 @@ func sendParts(ctx context.Context, env *runtimeEnv, shell *api.Shell, source io
 }
 
 // placeFile joins the parts in dir, checks them, and moves the file to its place.
-func placeFile(ctx context.Context, shell *api.Shell, dir, to, name, digest string, executable bool) (string, error) {
+// copyMode is the mode a pushed file gets: readable to others and executable only as far as
+// the original is, and never writable to them. On Windows every file looks readable to all,
+// and none executable.
+func copyMode(local os.FileMode) os.FileMode {
+	return ownerBits | local&(readableBits|executableBits)
+}
+
+func placeFile(ctx context.Context, shell *api.Shell, dir, to, name, digest string, mode os.FileMode) (string, error) {
 	const fields = 2
-	slash, mode := "0", ":"
+	slash := "0"
 	if strings.HasSuffix(to, "/") {
 		slash = "1"
-	}
-	if executable {
-		mode = `chmod +x "$d/file"`
 	}
 	reply, err := runScript(ctx, shell, `d=`+dir+`; to=`+remotePath(to)+`
 for p in "$d"/part-*; do [ -e "$p" ] && `+decodeBase64+` < "$p"; done > "$d/file"
 if [ "$(shasum -a 256 < "$d/file" | cut -d' ' -f1)" != `+digest+` ]; then reply changed ""; exit 0; fi
 if [ -d "$to" ] || [ `+slash+` = 1 ]; then to="${to%/}/"`+shellQuote(name)+`; fi
 if [ -d "$to" ]; then reply folder "$(printf %s "$to" | base64 | tr -d '\n')"; exit 0; fi
-mkdir -p -- "$(dirname -- "$to")" && `+mode+` && mv -f -- "$d/file" "$to" && reply ok "$(printf %s "$to" | base64 | tr -d '\n')"
+mkdir -p -- "$(dirname -- "$to")" && chmod `+strconv.FormatUint(uint64(mode), 8)+` "$d/file" &&
+mv -f -- "$d/file" "$to" && reply ok "$(printf %s "$to" | base64 | tr -d '\n')"
 `, fields)
 	if err != nil {
 		return "", err
@@ -251,7 +260,9 @@ func pullFile(ctx context.Context, env *runtimeEnv, shell *api.Shell, from strin
 	source := remotePath(from)
 	reply, err := runScript(ctx, shell, `f=`+source+`
 if [ ! -f "$f" ]; then reply missing ""; exit 0; fi
-reply "$(wc -c < "$f" | tr -d ' ')" "$(shasum -a 256 < "$f" | cut -d' ' -f1)"
+s=$(wc -c < "$f" | tr -d ' ')
+if [ "$s" -gt `+strconv.FormatInt(env.maxCopy(), 10)+` ]; then reply "$s" ""; exit 0; fi
+reply "$s" "$(shasum -a 256 < "$f" | cut -d' ' -f1)"
 `, fields)
 	if err != nil {
 		return err

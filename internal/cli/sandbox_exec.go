@@ -44,6 +44,7 @@ const (
 
 var (
 	errExecTimeout  = errors.New("the command took too long and was stopped")
+	errStopUnsure   = errors.New("the command took too long, and could not be confirmed stopped; it may still be running in the sandbox")
 	errScript       = errors.New("the sandbox did not answer as expected")
 	errLostCommand  = errors.New("lost contact with the sandbox; the command may still be running there")
 	errCommandSized = errors.New("the command is too long; push it as a script and run that")
@@ -236,13 +237,18 @@ func (j *job) run(ctx context.Context, script string, timeout time.Duration) (in
 		return 0, err
 	}
 	// The command would run on without anyone listening.
-	if !j.stop(ctx) {
-		j.env.notify("Warning: could not confirm that the command was stopped in the sandbox.")
-	}
-	if ctx.Err() == nil {
+	stopped := j.stop(ctx)
+	switch {
+	case ctx.Err() != nil:
+		if !stopped {
+			j.env.notify("Warning: could not confirm that the command was stopped in the sandbox.")
+		}
+		return 0, err
+	case !stopped:
+		return 0, fmt.Errorf("%w (%s)", errStopUnsure, timeout)
+	default:
 		return 0, fmt.Errorf("%w (%s)", errExecTimeout, timeout)
 	}
-	return 0, err
 }
 
 func (j *job) follow(ctx context.Context, script string) (int, error) {
@@ -292,7 +298,9 @@ func (j *job) explain(ctx context.Context, start string, err error) error {
 		// The server does not say why it refuses a sandbox that is not the caller's.
 		return withHint(err, hintListSandboxes)
 	default:
-		return fmt.Errorf("%w: %w", errLostCommand, err)
+		// Not %w: an API error inside would be reported instead, without the warning that
+		// the command may still run.
+		return fmt.Errorf("%w: %v", errLostCommand, err) //nolint:errorlint // See above.
 	}
 }
 

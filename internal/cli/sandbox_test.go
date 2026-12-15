@@ -42,6 +42,8 @@ type sandboxMac struct {
 	home string
 	// dropAnswers loses the answer of this many calls after the command has run.
 	dropAnswers atomic.Int32
+	// refuse answers every call with an error, as the server does for a sandbox it lost.
+	refuse atomic.Bool
 }
 
 func newSandboxMac(t *testing.T) (*sandboxMac, terminal) {
@@ -69,7 +71,8 @@ func (m *sandboxMac) serve(w http.ResponseWriter, r *http.Request) {
 			Content string `json:"content"`
 		} `json:"params"`
 	}{}
-	if err := json.Unmarshal(body, &call); err != nil || len(body) > serverBodyLimit || call.Params.HostID != sandboxID {
+	if err := json.Unmarshal(body, &call); err != nil || len(body) > serverBodyLimit || call.Params.HostID != sandboxID ||
+		m.refuse.Load() {
 		respond(http.StatusOK, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Server error","data":"internal error"}}`)(w, r)
 		return
 	}
@@ -581,5 +584,67 @@ func TestOnlyAPlainNameIsAFileNameHere(t *testing.T) {
 		if !isLocalName(name) {
 			t.Errorf("%q does not count as a plain file name", name)
 		}
+	}
+}
+
+// onCall runs then on the nth call to the sandbox.
+func (m *sandboxMac) onCall(n int, then func()) {
+	calls := 0
+	m.onRequest = func(route string) {
+		if route == "POST /rpc" {
+			if calls++; calls == n {
+				then()
+			}
+		}
+	}
+}
+
+func TestExecThatLosesTheSandboxSaysTheCommandMayRunOn(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	user.jobRoot = t.TempDir()
+	mac.onCall(2, func() { mac.refuse.Store(true) })
+	got := user.run("sandbox", "exec", "--json", "echo started; sleep 2")
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, `"code":"sandbox_lost"`)
+	expectContains(t, got.stderr, "may still be running")
+}
+
+func TestExecThatCannotConfirmTheStopSaysSo(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	user.jobRoot = t.TempDir()
+	// The first call waits for output until the timeout; the second is the stop.
+	mac.onCall(2, func() { mac.refuse.Store(true) })
+	got := user.run("sandbox", "exec", "--timeout", "1s", "sleep 3")
+	got.expectExit(t, exitTimeout)
+	expectContains(t, got.stderr, "may still be running")
+}
+
+func TestPushKeepsAPrivateFilePrivate(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	t.Chdir(t.TempDir())
+	for local, want := range map[os.FileMode]os.FileMode{0o600: 0o600, 0o644: 0o644, 0o640: 0o640, 0o755: 0o755, 0o700: 0o700} {
+		if err := os.WriteFile("key.p12", []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod("key.p12", local); err != nil {
+			t.Fatal(err)
+		}
+		user.run("sandbox", "push", "key.p12", "key.p12").expectExit(t, exitOK)
+		if info, err := os.Stat(filepath.Join(mac.home, "key.p12")); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%o arrived as %v, want %o: %v", local, info.Mode().Perm(), want, err)
+		}
+	}
+}
+
+func TestPullRefusesALargeFileFirst(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	user.copyLimit = 4
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(filepath.Join(mac.home, "big.ipa"), []byte("12345"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	user.run("sandbox", "pull", "big.ipa").expectExit(t, exitLimit)
+	if left, _ := os.ReadDir("."); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
 	}
 }
