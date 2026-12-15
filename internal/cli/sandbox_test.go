@@ -476,3 +476,110 @@ func TestACopyThatChangedMeanwhileIsNotKept(t *testing.T) {
 		t.Fatalf("left behind: %v", left)
 	}
 }
+
+func TestExecThatCannotStartSaysSo(t *testing.T) {
+	_, user := newSandboxMac(t)
+	// mkdir fails, as it does on a full disk.
+	user.jobRoot = filepath.Join(t.TempDir(), "missing")
+	done := make(chan result, 1)
+	go func() { done <- user.run("sandbox", "exec", "echo ran") }()
+	select {
+	case got := <-done:
+		got.expectExit(t, exitFailure)
+		expectContains(t, got.stderr, "could not start the command")
+		if got.stdout != "" {
+			t.Fatalf("stdout = %q", got.stdout)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("it waits for a command that never started")
+	}
+}
+
+func TestExecLeavesNothingBehind(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	root := t.TempDir()
+	user.jobRoot = root
+	user.run("sandbox", "exec", "--env", "SECRET=1", "echo out; exit 3").expectExit(t, 3)
+	user.run("sandbox", "exec", "--timeout", "1s", heartbeat).expectExit(t, exitTimeout)
+	expectStopped(t, mac.home)
+	if left, _ := os.ReadDir(root); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+}
+
+func TestExecThatCannotWriteDownItsExitCodeSaysSo(t *testing.T) {
+	_, user := newSandboxMac(t)
+	root := t.TempDir()
+	user.jobRoot = root
+	t.Cleanup(func() {
+		jobs, _ := filepath.Glob(filepath.Join(root, "*"))
+		for _, job := range jobs {
+			_ = os.Chmod(job, 0o700)
+		}
+	})
+	// $d is the command's folder: a full disk is what makes writing there fail. The pause lets
+	// the job be started in full first.
+	got := user.run("sandbox", "exec", `sleep 0.5; chmod 500 "$d"`)
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, "without writing down its exit code")
+}
+
+func TestPushStopsAtTheLimitWhenTheFileGrows(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	user.copyLimit = 2 * uploadChunk
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("grows.bin", []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grown := false
+	mac.onRequest = func(route string) {
+		// After the size was looked at, and before the bytes are read.
+		if route == "POST /rpc" && !grown {
+			grown = true
+			if err := os.WriteFile("grows.bin", make([]byte, 3*uploadChunk), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	got := user.run("sandbox", "push", "grows.bin", "grows.bin")
+	got.expectExit(t, exitLimit)
+	expectContains(t, got.stderr, "at most 500 MB")
+	if _, err := os.Stat(filepath.Join(mac.home, "grows.bin")); err == nil {
+		t.Fatal("the file was put in place")
+	}
+}
+
+func TestPushDoesNotPutAFileInsideAFolderOfItsName(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("build.sh", []byte("echo hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(mac.home, "shop", "build.sh")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := user.run("sandbox", "push", "build.sh", "shop/")
+	got.expectExit(t, exitConflict)
+	expectContains(t, got.stderr, "is a folder")
+	if inside, _ := os.ReadDir(folder); len(inside) != 0 {
+		t.Fatalf("put inside the folder: %v", inside)
+	}
+}
+
+func TestOnlyAPlainNameIsAFileNameHere(t *testing.T) {
+	unsafe := []string{"", ".", "..", "a/b", "/a"}
+	if runtime.GOOS == "windows" {
+		unsafe = append(unsafe, `..\report.txt`, `a\b`, `C:report.txt`)
+	}
+	for _, name := range unsafe {
+		if isLocalName(name) {
+			t.Errorf("%q counts as a plain file name", name)
+		}
+	}
+	for _, name := range []string{"report.txt", "it's here.bin", "..."} {
+		if !isLocalName(name) {
+			t.Errorf("%q does not count as a plain file name", name)
+		}
+	}
+}

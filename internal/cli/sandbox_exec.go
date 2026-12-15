@@ -36,6 +36,9 @@ const (
 	// so the stop can have to wait for a call that is itself waiting for output.
 	stopTimeout = 30 * time.Second
 
+	// defaultJobRoot is the directory in the sandbox where commands keep their files.
+	defaultJobRoot = "/tmp"
+
 	decodeBase64 = `/usr/bin/perl -MMIME::Base64 -0777 -ne 'print decode_base64($_)'`
 )
 
@@ -44,6 +47,9 @@ var (
 	errScript       = errors.New("the sandbox did not answer as expected")
 	errLostCommand  = errors.New("lost contact with the sandbox; the command may still be running there")
 	errCommandSized = errors.New("the command is too long; push it as a script and run that")
+	errNotStarted   = errors.New("could not start the command in the sandbox; its disk may be full")
+	errJobGone      = errors.New("the command's files in the sandbox are gone, with its output and exit code")
+	errNoExitCode   = errors.New("the command ended without writing down its exit code; the sandbox's disk may be full")
 )
 
 // exitError ends the CLI with the exit code of a command that ran in a sandbox. The command
@@ -223,6 +229,7 @@ func (j *job) run(ctx context.Context, script string, timeout time.Duration) (in
 
 	exitCode, err := j.follow(running, script)
 	if err == nil {
+		j.cleanUp(ctx)
 		return exitCode, nil
 	}
 	if running.Err() == nil {
@@ -268,14 +275,18 @@ func (j *job) follow(ctx context.Context, script string) (int, error) {
 }
 
 // worthRepeating reports whether a failed look may work the next time. Until the command has
-// started (start is not empty) a refusal is the answer.
+// started (start is not empty) a refusal is the answer. What the sandbox says about the job
+// itself it would say again.
 func (j *job) worthRepeating(ctx context.Context, start string, err error) bool {
+	if errors.Is(err, errNotStarted) || errors.Is(err, errJobGone) || errors.Is(err, errNoExitCode) {
+		return false
+	}
 	return ctx.Err() == nil && (start == "" || isTransient(err))
 }
 
 func (j *job) explain(ctx context.Context, start string, err error) error {
 	switch _, refused := errors.AsType[*api.Error](err); {
-	case ctx.Err() != nil:
+	case ctx.Err() != nil, errors.Is(err, errNotStarted), errors.Is(err, errJobGone), errors.Is(err, errNoExitCode):
 		return err
 	case start != "" && refused:
 		// The server does not say why it refuses a sandbox that is not the caller's.
@@ -297,48 +308,71 @@ func (j *job) pass(state *jobState) error {
 	return nil
 }
 
-func (j *job) dir() string { return "/tmp/mobilenext-exec-" + j.id }
+func (j *job) dir() string { return j.env.jobFolder() + "/mobilenext-exec-" + j.id }
 
-// startScript starts the command, unless an earlier call with the same id did.
+// startScript starts the command, unless an earlier call with the same id did. The pid file is
+// written last, so a job without one never started: a full disk or an unwritable /tmp leaves
+// a folder, or nothing, and look reports that.
 //
 // The command gets a process group of its own (set -m), so that all of it can be stopped. It
 // is read with "." in a subshell, so it has the PATH that the server sets up for the call, and
 // an exit in it does not skip writing down the exit code.
 func (j *job) startScript(script string) string {
 	encoded := base64.StdEncoding.EncodeToString([]byte(script))
+	written := `[ "$(wc -c < "$d/cmd")" -eq ` + strconv.Itoa(len(script)) + ` ]`
 	return `if mkdir -m 700 "$d" 2>/dev/null; then
-printf %s '` + encoded + `' | ` + decodeBase64 + ` > "$d/cmd"
-: > "$d/out"; : > "$d/err"
+if printf %s '` + encoded + `' | ` + decodeBase64 + ` > "$d/cmd" && ` + written + ` && : > "$d/out" && : > "$d/err"; then
 set -m
-( set +m; trap '' HUP; ( . "$d/cmd" ); echo $? > "$d/exit.new"; mv "$d/exit.new" "$d/exit" ) > "$d/out" 2> "$d/err" < /dev/null &
-echo $! > "$d/pid"
+( set +m; trap '' HUP; ( . "$d/cmd" ); echo $? > "$d/exit.new" && mv "$d/exit.new" "$d/exit" ) > "$d/out" 2> "$d/err" < /dev/null &
+p=$!
 set +m
+{ echo $p > "$d/pid.new" && mv "$d/pid.new" "$d/pid"; } 2>/dev/null || kill -KILL -- -$p 2>/dev/null
+fi
+[ -f "$d/pid" ] || rm -rf "$d"
 fi
 `
 }
 
 // look waits a while for something new, and returns it. The exit code is read before the
 // output, so output written in between is not mistaken for all of it.
+//
+// A job whose files are not all there never started, or was removed. One whose process is gone
+// without an exit code could not write it down. Neither is worth waiting for.
 func (j *job) look(ctx context.Context, start string) (*jobState, error) {
 	script := fmt.Sprintf(`d=%s
-%so=%d; e=%d; i=0
+%sif [ ! -f "$d/pid" ] || [ ! -f "$d/out" ] || [ ! -f "$d/err" ]; then reply nofiles "" "" ""; exit 0; fi
+o=%d; e=%d; i=0
 while [ $i -lt %d ] && [ ! -f "$d/exit" ] && [ $(wc -c < "$d/out") -le $o ] && [ $(wc -c < "$d/err") -le $e ]; do
 sleep 0.25; i=$((i+1))
 done
 x=$(cat "$d/exit" 2>/dev/null)
+if [ -z "$x" ] && ! kill -0 "$(cat "$d/pid")" 2>/dev/null; then
+x=$(cat "$d/exit" 2>/dev/null)
+[ -n "$x" ] || { reply noexit "" "" ""; exit 0; }
+fi
 part() { tail -c +$(($2+1)) "$1" | head -c %d | base64 | tr -d '\n'; }
-reply "$x" "$(part "$d/out" $o)" "$(part "$d/err" $e)"
+reply ok "$x" "$(part "$d/out" $o)" "$(part "$d/err" $e)"
 `, shellQuote(j.dir()), start, j.outRead, j.errRead, pollTicks, outputChunk)
 
-	const fields = 3
+	const fields = 4
 	reply, err := runScript(ctx, j.shell, script, fields)
 	if err != nil {
 		return nil, err
 	}
-	state := &jobState{exit: reply[0]}
+	switch {
+	case reply[0] == "nofiles" && start != "":
+		return nil, errNotStarted
+	case reply[0] == "nofiles":
+		return nil, errJobGone
+	case reply[0] == "noexit":
+		return nil, errNoExitCode
+	case reply[0] != "ok":
+		return nil, fmt.Errorf("%w: %q", errScript, reply[0])
+	}
+	state := &jobState{exit: reply[1]}
 	var outErr, errErr error
-	state.out, outErr = base64.StdEncoding.DecodeString(reply[1])
-	state.err, errErr = base64.StdEncoding.DecodeString(reply[2])
+	state.out, outErr = base64.StdEncoding.DecodeString(reply[2])
+	state.err, errErr = base64.StdEncoding.DecodeString(reply[3])
 	if err := errors.Join(outErr, errErr); err != nil {
 		return nil, fmt.Errorf("%w: %w", errScript, err)
 	}
@@ -346,7 +380,8 @@ reply "$x" "$(part "$d/out" $o)" "$(part "$d/err" $e)"
 }
 
 // stop interrupts the command, as Ctrl-C would, and kills what is left of it after 2 seconds.
-// Noting an exit code ends a call that still waits for output.
+// Noting an exit code ends a call that still waits for output. Once nothing of the command is
+// left, its files go, and stop reports success.
 func (j *job) stop(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()
@@ -358,9 +393,21 @@ kill -INT -- -$p 2>/dev/null
 i=0; while [ $i -lt 20 ] && kill -0 -- -$p 2>/dev/null; do sleep 0.1; i=$((i+1)); done
 kill -KILL -- -$p 2>/dev/null
 [ -f "$d/exit" ] || echo 130 > "$d/exit"
+i=0; while [ $i -lt 20 ] && kill -0 -- -$p 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+kill -0 -- -$p 2>/dev/null && exit 1
+rm -rf "$d"
 reply stopped
 `, 1)
 	return err == nil
+}
+
+// cleanUp removes the files of a command whose output has all been read: they hold its
+// output, and the values of --env. Whatever is left is in the way of nothing, so a failure is
+// not worth a word.
+func (j *job) cleanUp(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+	defer cancel()
+	_, _ = j.shell.Run(ctx, "rm -rf -- "+shellQuote(j.dir()))
 }
 
 // runScript runs a short script that ends with reply, a function that sends back values. They

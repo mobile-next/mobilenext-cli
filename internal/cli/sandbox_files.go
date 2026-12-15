@@ -35,6 +35,7 @@ var (
 	errCopyTooLarge = errors.New("a file copied into or out of a sandbox can be at most 500 MB")
 	errCopyChanged  = errors.New("the copy does not match the original; it may have changed meanwhile")
 	errCopyMissing  = errors.New("no such file in the sandbox, or not a regular file")
+	errCopyOntoDir  = errors.New("the destination in the sandbox is a folder")
 )
 
 type copyResult struct {
@@ -147,7 +148,7 @@ func pushFile(ctx context.Context, env *runtimeEnv, shell *api.Shell, from, to s
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: %s", api.ErrNotRegularFile, from)
 	}
-	if info.Size() > maxCopyBytes {
+	if info.Size() > env.maxCopy() {
 		return errCopyTooLarge
 	}
 	source, err := os.Open(from) //nolint:gosec // The user names the file to copy.
@@ -180,15 +181,18 @@ func pushFile(ctx context.Context, env *runtimeEnv, shell *api.Shell, from, to s
 		[][]string{{"Copied " + from + " to " + placed + " (" + formatSize(size) + ")."}})
 }
 
-// sendParts writes source to numbered files in dir, and returns its size and SHA-256.
+// sendParts writes source to numbered files in dir, and returns its size and SHA-256. The
+// size is checked again as it is read: a file can grow after it was looked at.
 func sendParts(ctx context.Context, env *runtimeEnv, shell *api.Shell, source io.Reader, dir string) (int64, string, error) {
 	digest, size := sha256.New(), int64(0)
 	buffer := make([]byte, uploadChunk)
 	for part := 0; ; part++ {
 		n, readErr := io.ReadFull(source, buffer)
 		if n > 0 {
+			if size += int64(n); size > env.maxCopy() {
+				return 0, "", errCopyTooLarge
+			}
 			_, _ = digest.Write(buffer[:n])
-			size += int64(n)
 			name, content := fmt.Sprintf("%s/part-%06d", dir, part), base64.StdEncoding.EncodeToString(buffer[:n])
 			err := repeat(ctx, env, func() error { return shell.WriteFile(ctx, name, content) })
 			if err != nil {
@@ -218,19 +222,27 @@ func placeFile(ctx context.Context, shell *api.Shell, dir, to, name, digest stri
 for p in "$d"/part-*; do [ -e "$p" ] && `+decodeBase64+` < "$p"; done > "$d/file"
 if [ "$(shasum -a 256 < "$d/file" | cut -d' ' -f1)" != `+digest+` ]; then reply changed ""; exit 0; fi
 if [ -d "$to" ] || [ `+slash+` = 1 ]; then to="${to%/}/"`+shellQuote(name)+`; fi
+if [ -d "$to" ]; then reply folder "$(printf %s "$to" | base64 | tr -d '\n')"; exit 0; fi
 mkdir -p -- "$(dirname -- "$to")" && `+mode+` && mv -f -- "$d/file" "$to" && reply ok "$(printf %s "$to" | base64 | tr -d '\n')"
 `, fields)
 	if err != nil {
 		return "", err
 	}
-	if reply[0] != "ok" {
+	if reply[0] == "changed" {
 		return "", errCopyChanged
 	}
 	placed, err := base64.StdEncoding.DecodeString(reply[1])
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errScript, err)
 	}
-	return string(placed), nil
+	switch reply[0] {
+	case "folder":
+		return "", fmt.Errorf("%w: %s", errCopyOntoDir, placed)
+	case "ok":
+		return string(placed), nil
+	default:
+		return "", fmt.Errorf("%w: %q", errScript, reply[0])
+	}
 }
 
 // pullFile fetches a file in parts and checks the whole against its SHA-256.
@@ -251,12 +263,16 @@ reply "$(wc -c < "$f" | tr -d ' ')" "$(shasum -a 256 < "$f" | cut -d' ' -f1)"
 	if err != nil {
 		return fmt.Errorf("%w: size %q", errScript, reply[0])
 	}
-	if size > maxCopyBytes {
+	if size > env.maxCopy() {
 		return errCopyTooLarge
 	}
 
 	name := path.Base(from)
 	if info, err := os.Stat(flags.output); err == nil && info.IsDir() {
+		// On Windows a \ in the name would lead out of the folder.
+		if !isLocalName(name) {
+			return usagef("%q cannot be a file name here; give the local path in full", name)
+		}
 		flags.output = filepath.Join(flags.output, name)
 	}
 	env.progress("Copying " + formatSize(size) + "...")

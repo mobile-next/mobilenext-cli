@@ -40,6 +40,25 @@ type Streams struct {
 
 	// pollInterval is the pause between checks on a device that is starting.
 	pollInterval time.Duration
+	// jobRoot and copyLimit, when set, replace defaultJobRoot and maxCopyBytes in tests.
+	jobRoot   string
+	copyLimit int64
+}
+
+// jobFolder is the directory in the sandbox where commands keep their files.
+func (s *Streams) jobFolder() string {
+	if s.jobRoot != "" {
+		return s.jobRoot
+	}
+	return defaultJobRoot
+}
+
+// maxCopy is the most bytes a file copied into or out of a sandbox can have.
+func (s *Streams) maxCopy() int64 {
+	if s.copyLimit != 0 {
+		return s.copyLimit
+	}
+	return maxCopyBytes
 }
 
 // SystemStreams returns the process's own streams.

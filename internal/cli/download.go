@@ -64,7 +64,7 @@ func (f *downloadFlags) save(env *runtimeEnv, item *download) error {
 	path := f.output
 	if path == "" {
 		// The name comes from whoever made the file, so it may only name a file here.
-		if !filepath.IsLocal(item.name) || filepath.Base(item.name) != item.name || item.name == "." {
+		if !isLocalName(item.name) {
 			return errUnsafeFilename
 		}
 		path = item.name
@@ -83,6 +83,12 @@ func (f *downloadFlags) save(env *runtimeEnv, item *download) error {
 		result,
 		[][]string{{fmt.Sprintf("Saved %s (%s).", path, formatSize(item.size))}},
 	)
+}
+
+// isLocalName reports whether name is only a file name here, one that cannot lead into
+// another folder.
+func isLocalName(name string) bool {
+	return filepath.IsLocal(name) && filepath.Base(name) == name && name != "."
 }
 
 func checkTarget(path string, force bool) error {

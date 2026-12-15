@@ -88,6 +88,9 @@ type terminal struct {
 	interactive bool
 	// slow pauses long enough between checks for a timeout to pass.
 	slow bool
+	// jobRoot and copyLimit replace those of the CLI when set.
+	jobRoot   string
+	copyLimit int64
 }
 
 type result struct {
@@ -115,6 +118,8 @@ func (tt terminal) runContext(ctx context.Context, args ...string) result {
 		Getenv: func(name string) string { return tt.env[name] },
 
 		pollInterval: pollInterval,
+		jobRoot:      tt.jobRoot,
+		copyLimit:    tt.copyLimit,
 	}, "test", args)
 	return result{exit: exit, stdout: stdout.String(), stderr: stderr.String()}
 }
