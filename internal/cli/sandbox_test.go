@@ -1032,3 +1032,23 @@ func TestPullIntoAFolderThroughALink(t *testing.T) {
 		t.Fatal("saved beside the link")
 	}
 }
+
+func TestExecThatEndedLateOnASandboxThatAnsweredLateTimedOut(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	// A sandbox that takes one call at a time answers the check after the command ended.
+	mac.onSecondCall(func() { time.Sleep(time.Second) })
+	got := user.run("sandbox", "exec", "--timeout", "1s", "sleep 1.5")
+	got.expectExit(t, exitTimeout)
+}
+
+func TestExecPassesOnOutputThatAStuckReaderHeldUp(t *testing.T) {
+	_, user := newSandboxMac(t)
+	out := slowReader{text: &bytes.Buffer{}}
+	user.out = out
+	// The stdout write still waits when the time is up, and the command ended in time.
+	got := user.run("sandbox", "exec", "--timeout", "1s", "echo out; echo err >&2; sleep 0.5")
+	got.expectExit(t, exitOK)
+	if out.text.String() != "out\n" || got.stderr != "err\n" {
+		t.Fatalf("stdout = %q, stderr = %q", out.text.String(), got.stderr)
+	}
+}

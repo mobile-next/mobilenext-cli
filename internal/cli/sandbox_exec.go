@@ -227,6 +227,8 @@ type job struct {
 	errRead int64
 	// finished is set once the exit code is known: what is left is reading the output.
 	finished bool
+	// pending is a write of output that was given up on, and may still end.
+	pending *pendingWrite
 	// mayHaveStarted is set when a call that starts the command got no answer: it may have.
 	mayHaveStarted bool
 	// errMidLine is set while what went to stderr does not end a line.
@@ -250,9 +252,11 @@ func (j *job) run(ctx context.Context, script string, timeout time.Duration) (in
 	}
 
 	exitCode, err := j.follow(running, ctx, j.startScript(script))
-	// A command can end just as its time is up, while a call waits for output.
-	if err != nil && running.Err() != nil && ctx.Err() == nil && !j.finished && j.ended(ctx) {
-		exitCode, err = j.follow(ctx, ctx, "")
+	// A command can end just as its time is up, while a call waits for output or a write.
+	if err != nil && running.Err() != nil && ctx.Err() == nil && !j.finished && j.endedWithin(ctx, timeout) {
+		if err = j.finishPending(ctx); err == nil {
+			exitCode, err = j.follow(ctx, ctx, "")
+		}
 	}
 	if err == nil {
 		j.cleanUp(ctx)
@@ -365,21 +369,26 @@ func (j *job) explain(ctx context.Context, start string, err error) error {
 	}
 }
 
+// pass passes on output. What was read only counts once it was written, so a write given up
+// on is fetched again, or finished by finishPending.
 func (j *job) pass(ctx context.Context, state *jobState) error {
-	j.outRead += int64(len(state.out))
-	j.errRead += int64(len(state.err))
-	if err := write(ctx, j.stdout, state.out); err != nil {
+	if err := j.deliver(ctx, j.stdout, state.out, &j.outRead); err != nil {
 		return err
 	}
 	if len(state.err) > 0 {
 		j.errMidLine = state.err[len(state.err)-1] != '\n'
 	}
-	return write(ctx, j.stderr, state.err)
+	return j.deliver(ctx, j.stderr, state.err, &j.errRead)
 }
 
-// write gives up on a reader that does not read when ctx ends, so that a timeout or Ctrl-C
-// can still stop the command. The write itself is left behind.
-func write(ctx context.Context, w io.Writer, data []byte) error {
+// pendingWrite is a write that pass gave up waiting for.
+type pendingWrite struct {
+	done   chan error
+	size   int64
+	offset *int64
+}
+
+func (j *job) deliver(ctx context.Context, w io.Writer, data []byte, offset *int64) error {
 	if len(data) == 0 {
 		return nil
 	}
@@ -388,12 +397,40 @@ func write(ctx context.Context, w io.Writer, data []byte) error {
 		_, err := w.Write(data)
 		done <- err
 	}()
+	j.pending = &pendingWrite{done: done, size: int64(len(data)), offset: offset}
+	return j.finishPending(ctx)
+}
+
+// finishPending waits for the last write to end, unless ctx ends first: a reader that does
+// not read must not keep a timeout or Ctrl-C from stopping the command.
+func (j *job) finishPending(ctx context.Context) error {
+	if j.pending == nil {
+		return nil
+	}
 	select {
-	case err := <-done:
+	case err := <-j.pending.done:
+		pending := j.pending
+		j.pending = nil
 		if err != nil {
 			return fmt.Errorf("%w: %w", errWriteOutput, err)
 		}
+		*pending.offset += pending.size
 		return nil
+	case <-ctx.Done():
+		return ctx.Err() //nolint:wrapcheck // As any other wait for ctx.
+	}
+}
+
+// write gives up on a reader that does not read when ctx ends. The write itself is left behind.
+func write(ctx context.Context, w io.Writer, data []byte) error {
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.Write(data)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
 	case <-ctx.Done():
 		return ctx.Err() //nolint:wrapcheck // As any other wait for ctx.
 	}
@@ -513,12 +550,22 @@ reply stopped
 	return err == nil
 }
 
-// ended reports whether the command has an exit code, and so ended on its own.
-func (j *job) ended(ctx context.Context) bool {
+// endedWithin reports whether the command ended on its own within timeout. The sandbox's own
+// clock times it, from writing it down to writing down its exit code, as a sandbox that takes
+// one call at a time can answer this one long after the command ended.
+func (j *job) endedWithin(ctx context.Context, timeout time.Duration) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()
-	reply, err := runScript(ctx, j.shell, `[ -f `+shellQuote(j.dir()+"/exit")+` ] && reply yes || reply no`+"\n", 1)
-	return err == nil && reply[0] == "yes"
+	reply, err := runScript(ctx, j.shell, `d=`+shellQuote(j.dir())+`
+t=$(/usr/bin/perl -MTime::HiRes=stat -e 'my @c = stat($ARGV[0]) or exit 1; my @x = stat($ARGV[1]) or exit 1;
+print int(($x[9] - $c[9]) * 1000)' "$d/cmd" "$d/exit") || t=-1
+reply "$t"
+`, 1)
+	if err != nil {
+		return false
+	}
+	took, err := strconv.ParseInt(reply[0], 10, 64)
+	return err == nil && took >= 0 && time.Duration(took)*time.Millisecond <= timeout
 }
 
 // cleanUp removes the files of a command whose output has all been read: they hold its
