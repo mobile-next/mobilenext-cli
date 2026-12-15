@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -146,6 +147,9 @@ func (c *Client) CreateSession(ctx context.Context) (*Session, error) {
 	if err := c.do(ctx, http.MethodPost, "/api/v1/sessions", nil, nil, session); err != nil {
 		return nil, err
 	}
+	if session.ID == "" {
+		return nil, fmt.Errorf("%w: a session without an id", errBadAnswer)
+	}
 	return session, nil
 }
 
@@ -160,11 +164,18 @@ func (c *Client) AllocateDevice(ctx context.Context, sessionID string, request A
 		return nil, err
 	}
 	if response.Object == "queued_allocation" {
+		// Repeating the request without the id would join the line again, at the back.
+		if response.ID == "" {
+			return nil, fmt.Errorf("%w: a place in line without an id", errBadAnswer)
+		}
 		return &Allocation{Queued: &QueuePosition{ID: response.ID, Position: response.Position}}, nil
 	}
 	allocation := &Allocation{ID: response.AllocationID, Device: response.Device}
 	if allocation.ID == "" {
 		allocation.ID = response.ID
+	}
+	if allocation.ID == "" || (allocation.Device != nil && allocation.Device.ID == "") {
+		return nil, fmt.Errorf("%w: an allocation without an id", errBadAnswer)
 	}
 	return allocation, nil
 }

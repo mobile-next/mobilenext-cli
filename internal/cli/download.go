@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +13,10 @@ import (
 )
 
 const (
-	stdoutPath       = "-"
-	downloadFileMode = 0o644
+	stdoutPath = "-"
+	// newFileMode is for everyone, less the user's umask, like any file a program makes.
+	newFileMode = 0o666
+	ownerWrite  = 0o200
 )
 
 var errUnsafeFilename = errors.New("the stored filename cannot be used here; pass --output")
@@ -67,7 +70,7 @@ func (f *downloadFlags) save(env *runtimeEnv, item *download) error {
 	if err := checkTarget(path, f.force); err != nil {
 		return err
 	}
-	if err := writeAtomically(path, item.write); err != nil {
+	if err := writeAtomically(path, f.force, item.write); err != nil {
 		return err
 	}
 	return env.print(
@@ -77,7 +80,8 @@ func (f *downloadFlags) save(env *runtimeEnv, item *download) error {
 }
 
 func checkTarget(path string, force bool) error {
-	info, err := os.Stat(path)
+	// Lstat, so that a link that leads nowhere still counts as something there.
+	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
@@ -86,28 +90,67 @@ func checkTarget(path string, force bool) error {
 	case info.IsDir():
 		return usagef("%s is a directory; --output needs a file path", path)
 	case !force:
-		return withHint(usagef("%s already exists", path), "pass --force to replace it, or --output to save elsewhere")
+		return errExists(path)
 	default:
 		return nil
 	}
 }
 
-// writeAtomically writes next to path and renames, so path never holds part of a file or
-// bytes that failed a check.
-func writeAtomically(path string, write func(w io.Writer) error) error {
-	temp, err := os.CreateTemp(filepath.Dir(path), ".mobilenext-*")
+func errExists(path string) error {
+	return withHint(usagef("%s already exists", path), "pass --force to replace it, or --output to save elsewhere")
+}
+
+// writeAtomically writes next to path and then puts the file in place, so path never holds part
+// of a file or bytes that failed a check. Unless replace is set, it never takes the place of a
+// file, also not one that appeared while it was writing.
+func writeAtomically(path string, replace bool, write func(w io.Writer) error) error {
+	temp, err := createBeside(path)
 	if err != nil {
 		return fmt.Errorf("save file: %w", err)
 	}
 	defer func() { _ = os.Remove(temp.Name()) }()
 
-	writeErr := write(temp)
-	// CreateTemp makes the file private; a download is an ordinary file.
-	if err := errors.Join(writeErr, temp.Chmod(downloadFileMode), temp.Close()); err != nil {
+	if err := errors.Join(write(temp), temp.Close()); err != nil {
 		return fmt.Errorf("save file: %w", err)
 	}
-	if err := os.Rename(temp.Name(), path); err != nil {
+	if replace {
+		err = os.Rename(temp.Name(), path)
+	} else {
+		err = placeNew(temp.Name(), path)
+	}
+	if errors.Is(err, fs.ErrExist) && !replace {
+		return errExists(path)
+	}
+	if err != nil {
 		return fmt.Errorf("save file: %w", err)
 	}
 	return nil
+}
+
+// createBeside makes a hidden file next to path with the mode path will have: that of the file
+// it replaces, or what the user's umask allows. Setting it here means there is no later step
+// that could fail, or leave a private file readable for a moment.
+func createBeside(path string) (*os.File, error) {
+	mode := fs.FileMode(newFileMode)
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		mode = info.Mode().Perm() | ownerWrite
+	}
+	name := filepath.Join(filepath.Dir(path), ".mobilenext-"+rand.Text())
+	return os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode) //nolint:gosec,wrapcheck // A new name; wrapped by the caller.
+}
+
+// placeNew gives the file at temp the name path, or fails with fs.ErrExist.
+func placeNew(temp, path string) error {
+	// A link is made whole or not at all, and never over something else.
+	err := os.Link(temp, path)
+	if err == nil || errors.Is(err, fs.ErrExist) {
+		return err //nolint:wrapcheck // Wrapped by the caller.
+	}
+	// Some file systems, such as exFAT, have no links. An empty file holds the name there.
+	holder, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, newFileMode) //nolint:gosec // The user names the file.
+	if err != nil {
+		return err //nolint:wrapcheck // Wrapped by the caller.
+	}
+	_ = holder.Close()
+	return os.Rename(temp, path) //nolint:wrapcheck // Wrapped by the caller.
 }

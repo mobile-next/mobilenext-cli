@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,7 +20,8 @@ const (
 	// maxQueueWait is the longest the server keeps a place in line.
 	maxQueueWait = time.Hour
 	// cleanupTimeout bounds giving back a device after Ctrl-C.
-	cleanupTimeout = 20 * time.Second
+	cleanupTimeout  = 30 * time.Second
+	cleanupAttempts = 4
 	// maxMissedPolls is how many checks in a row may not see the allocation. A device changes
 	// tables on the server as it becomes ready, so one miss means nothing.
 	maxMissedPolls = 6
@@ -50,29 +52,34 @@ func newDeviceAllocateCmd(env *runtimeEnv) *cobra.Command {
 iOS a few. When all your slots are taken it waits in line, which costs nothing.
 
 The device uses paid minutes until you release it. Ctrl-C, or running out of --timeout,
-gives back a device that is still starting.
+gives back a device that is still starting. Every device is charged a minimum session, also
+one that is given back in its first few minutes; waiting in line is not charged.
 
 --app installs an app as the device starts, which is the only way to get one on an iPhone.
-It also picks the platform.
+It also picks the platform. The upload comes first, and does not count towards --timeout.
+--launch opens the app when it can; take a snapshot to see whether it did.
 
---version takes a comparison and can be repeated; all must match. --name may end in *.
+--version takes a comparison and can be repeated; all must match. --name is a name from
+` + "`mobilenext device models`" + `, and takes a * at the end or at both ends.
 
 JSON: {"id","name","platform","version","state","allocationId","sessionId",...}`,
 		Example: `  mobilenext device allocate --platform android
-  mobilenext device allocate --platform ios --version ">=18" --version "<26" --name "iPhone 16*"
+  mobilenext device allocate --platform ios --version ">=18" --version "<26" --name "Apple iPhone 16*"
+  mobilenext device allocate --platform android --name "*Pixel 9*"
   mobilenext device allocate --app ./Shop.ipa --launch
   export ` + deviceEnv + `=$(mobilenext device allocate --platform ios --jq .id)`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error { return runAllocate(cmd.Context(), env, flags) },
 	}
 	cmd.Flags().StringVar(&flags.platform, "platform", "", "`ios|android` (required without --app)")
-	cmd.Flags().StringVar(&flags.name, "name", "", "device `name`, such as \"iPhone 16\" or \"Pixel*\"")
+	cmd.Flags().StringVar(&flags.name, "name", "", "device `name`, such as \"Google Pixel 9\" or \"*iPhone*\"")
 	cmd.Flags().StringArrayVar(&flags.versions, "version", nil, "OS `version`, such as 18.6, \">=18\" or \"<26\"")
 	cmd.Flags().StringVar(&flags.app, "app", "", "install this app: a `path`, or the id of a stored file")
 	cmd.Flags().BoolVar(&flags.launch, "launch", false, "launch the app once it is installed")
 	cmd.Flags().StringVar(&flags.session, "session", "", "add the device to this session `id` instead of a new one")
-	cmd.Flags().BoolVar(&flags.noWait, "no-wait", false, "return at once, without waiting in line or for the device to start")
-	cmd.Flags().DurationVar(&flags.timeout, "timeout", defaultAllocateTimeout, "give up after this long, at most 1h")
+	cmd.Flags().BoolVar(&flags.noWait, "no-wait", false, "do not wait in line, or for the device to start")
+	cmd.Flags().DurationVar(&flags.timeout, "timeout", defaultAllocateTimeout,
+		"give up waiting in line and for the device after this long, at most 1h")
 	return cmd
 }
 
@@ -94,9 +101,11 @@ func (f *allocateFlags) check() error {
 	}
 }
 
-// filters translates the flags to the server's filters.
-func (f *allocateFlags) filters() ([]api.DeviceFilter, error) {
-	filters := []api.DeviceFilter{{Attribute: "platform", Operator: "EQUALS", Value: f.platform}}
+// constraints translates --version and --name to the server's filters. The server reads a
+// version it does not understand as 0, which would match every device, so it is checked here.
+func (f *allocateFlags) constraints() ([]api.DeviceFilter, error) {
+	number := regexp.MustCompile(`^\d+(\.\d+)*$`)
+	filters := make([]api.DeviceFilter, 0, len(f.versions)+1)
 	for _, version := range f.versions {
 		filter := api.DeviceFilter{Attribute: "version", Operator: "EQUALS", Value: strings.TrimSpace(version)}
 		// The two-character operators come first, or ">=18" would read as ">" and "=18".
@@ -111,49 +120,38 @@ func (f *allocateFlags) filters() ([]api.DeviceFilter, error) {
 				break
 			}
 		}
-		if filter.Value == "" {
-			return nil, usagef("--version %q has no version", version)
+		if !number.MatchString(filter.Value) {
+			return nil, usagef("--version %q must be a number such as 18.6, with >, >=, < or <= before it", version)
 		}
 		filters = append(filters, filter)
 	}
-	if f.name != "" {
-		filter := api.DeviceFilter{Attribute: "name", Operator: "EQUALS", Value: f.name}
-		if prefix, found := strings.CutSuffix(f.name, "*"); found {
-			filter.Operator, filter.Value = "STARTS_WITH", prefix
-		}
-		if filter.Value == "" {
-			return nil, usagef("--name %q has no name", f.name)
-		}
-		filters = append(filters, filter)
+	if f.name == "" {
+		return filters, nil
 	}
-	return filters, nil
+
+	filter := api.DeviceFilter{Attribute: "name", Operator: "EQUALS", Value: f.name}
+	prefix, open := strings.CutSuffix(f.name, "*")
+	if text, anywhere := strings.CutPrefix(prefix, "*"); open && anywhere {
+		filter.Operator, filter.Value = "CONTAINS", text
+	} else if open {
+		filter.Operator, filter.Value = "STARTS_WITH", prefix
+	}
+	if filter.Value == "" {
+		return nil, usagef("--name %q has no name", f.name)
+	}
+	return append(filters, filter), nil
 }
 
 func runAllocate(ctx context.Context, env *runtimeEnv, flags *allocateFlags) error {
 	if err := flags.check(); err != nil {
 		return err
 	}
-	// Checked before an upload; the platform may still come from the app.
-	if _, err := flags.filters(); err != nil {
-		return err
-	}
 	client, err := env.client()
 	if err != nil {
 		return err
 	}
-
-	request := api.AllocateRequest{LaunchAfterInstall: flags.launch}
-	if flags.app != "" {
-		file, err := env.storedFile(ctx, client, flags.app)
-		if err != nil {
-			return err
-		}
-		if flags.platform == "" {
-			flags.platform = deref(file.Platform)
-		}
-		request.InstallApps = []string{"file:" + file.ID}
-	}
-	if request.Filters, err = flags.filters(); err != nil {
+	request, err := flags.request(ctx, env, client)
+	if err != nil {
 		return err
 	}
 
@@ -163,7 +161,7 @@ func runAllocate(ctx context.Context, env *runtimeEnv, flags *allocateFlags) err
 		if err != nil {
 			return fmt.Errorf("create a session: %w", err)
 		}
-		attempt.sessionID, attempt.ownsSession = session.ID, true
+		attempt.sessionID, attempt.newSession = session.ID, true
 	}
 
 	device, err := attempt.run(ctx, flags.timeout)
@@ -173,22 +171,47 @@ func runAllocate(ctx context.Context, env *runtimeEnv, flags *allocateFlags) err
 	return env.print(device, deviceRows(device))
 }
 
+// request builds what to ask for. Everything that can be refused is, before an upload.
+func (f *allocateFlags) request(ctx context.Context, env *runtimeEnv, client *api.Client) (api.AllocateRequest, error) {
+	constraints, err := f.constraints()
+	if err != nil {
+		return api.AllocateRequest{}, err
+	}
+	request := api.AllocateRequest{LaunchAfterInstall: f.launch}
+	platform := f.platform
+	if f.app != "" {
+		file, err := env.storedFile(ctx, client, f.app, platform)
+		if err != nil {
+			return api.AllocateRequest{}, err
+		}
+		platform = deref(file.Platform)
+		request.InstallApps = []string{"file:" + file.ID}
+	}
+	request.Filters = append([]api.DeviceFilter{{Attribute: "platform", Operator: "EQUALS", Value: platform}}, constraints...)
+	return request, nil
+}
+
 // allocation is one attempt to get a device, and what it has to undo if it is given up.
 type allocation struct {
 	env       *runtimeEnv
 	client    *api.Client
 	request   api.AllocateRequest
 	sessionID string
-	// ownsSession means every device of the session came from this attempt.
-	ownsSession bool
-	noWait      bool
+	// newSession means nothing but this attempt can have put a device in the session yet.
+	newSession bool
+	noWait     bool
 
 	queueID      string
 	allocationID string
+	// unanswered is true while the server may be acting on a request whose answer has not
+	// arrived: it keeps going after the CLI hangs up.
+	unanswered bool
+	// doubtful is true when there is most likely no device, but looking costs nothing.
+	doubtful bool
 }
 
 func (a *allocation) run(ctx context.Context, timeout time.Duration) (*api.Device, error) {
-	waiting, cancel := context.WithTimeoutCause(ctx, timeout, errAllocateTimeout)
+	waiting, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	if !a.noWait {
@@ -202,12 +225,13 @@ func (a *allocation) run(ctx context.Context, timeout time.Duration) (*api.Devic
 		return device, nil
 	}
 
-	// Given up, by Ctrl-C or the timeout. Any other error is the server's: there is no device.
-	if waiting.Err() != nil {
-		a.abandon(ctx)
-		if ctx.Err() == nil {
-			return nil, fmt.Errorf("%w (%s)", errAllocateTimeout, timeout)
-		}
+	// Decided before the cleanup, which can itself outlast the timeout.
+	timedOut := waiting.Err() != nil && ctx.Err() == nil
+	cancel()
+	// Whatever went wrong, nothing may be left running and billed.
+	a.abandon(ctx)
+	if timedOut {
+		return nil, fmt.Errorf("%w (%s)", errAllocateTimeout, timeout)
 	}
 	return nil, err
 }
@@ -216,10 +240,16 @@ func (a *allocation) run(ctx context.Context, timeout time.Duration) (*api.Devic
 // device that has to be waited for.
 func (a *allocation) leaveLine(ctx context.Context) (*api.Device, error) {
 	for position := 0; ; {
+		a.unanswered = true
 		answer, err := a.client.AllocateDevice(ctx, a.sessionID, a.request)
 		if err != nil {
+			// A refusal is an answer: there is no device. With an app it can also mean that
+			// the device was there and the app did not install.
+			a.unanswered = !isRefusal(err)
+			a.doubtful = isRefusal(err) && len(a.request.InstallApps) > 0 && a.newSession
 			return nil, err
 		}
+		a.unanswered = false
 		if answer.Queued == nil {
 			a.queueID, a.allocationID = "", answer.ID
 			return a.started(answer)
@@ -229,7 +259,7 @@ func (a *allocation) leaveLine(ctx context.Context) (*api.Device, error) {
 		a.request.Queue = &api.QueueRequest{ID: a.queueID}
 		if answer.Queued.Position != position {
 			position = answer.Queued.Position
-			a.env.notify(fmt.Sprintf("All your device slots are taken. Waiting in line, number %d...", position))
+			a.env.progress(fmt.Sprintf("All your device slots are taken. Waiting in line, number %d...", position))
 		}
 		if err := a.pause(ctx); err != nil {
 			return nil, err
@@ -250,7 +280,7 @@ func (a *allocation) started(answer *api.Allocation) (*api.Device, error) {
 			Platform: a.request.Filters[0].Value, State: api.DeviceStateAllocating,
 		}, nil
 	}
-	a.env.notify("Starting a device. This can take a few minutes...")
+	a.env.progress("Starting a device. This can take a few minutes...")
 	return nil, nil //nolint:nilnil // Documented on leaveLine.
 }
 
@@ -274,6 +304,8 @@ func (a *allocation) waitUntilReady(ctx context.Context) (*api.Device, error) {
 				return nil, fmt.Errorf("%w: the server no longer lists it", errAllocateFailed)
 			}
 		case device.State == api.DeviceStateError:
+			// The server normally clears it away. Releasing it frees the slot if it did not.
+			a.doubtful = true
 			return nil, errAllocateFailed
 		case device.State == api.DeviceStateAllocating:
 			missed = 0
@@ -283,7 +315,12 @@ func (a *allocation) waitUntilReady(ctx context.Context) (*api.Device, error) {
 	}
 }
 
+// findAllocation returns nil for an empty id: the server leaves the id out for some devices,
+// and those are not a match.
 func findAllocation(devices []api.Device, allocationID string) *api.Device {
+	if allocationID == "" {
+		return nil
+	}
 	for i := range devices {
 		if devices[i].AllocationID == allocationID {
 			return &devices[i]
@@ -292,11 +329,16 @@ func findAllocation(devices []api.Device, allocationID string) *api.Device {
 	return nil
 }
 
+func isRefusal(err error) bool {
+	apiErr, fromAPI := errors.AsType[*api.Error](err)
+	return fromAPI && apiErr.Status >= http.StatusBadRequest && apiErr.Status < http.StatusInternalServerError
+}
+
 // isTransient reports whether a failed check is worth repeating: the device is starting
 // whether or not this one request got through.
 func isTransient(err error) bool {
-	var apiErr *api.Error
-	return !errors.As(err, &apiErr) || apiErr.Status >= http.StatusInternalServerError
+	apiErr, fromAPI := errors.AsType[*api.Error](err)
+	return !fromAPI || apiErr.Status >= http.StatusInternalServerError || apiErr.Status == http.StatusTooManyRequests
 }
 
 func (a *allocation) pause(ctx context.Context) error {
@@ -308,7 +350,8 @@ func (a *allocation) pause(ctx context.Context) error {
 	}
 }
 
-// abandon gives back whatever the attempt holds, so that nothing is left running and billed.
+// abandon gives back whatever the attempt holds. A device can be between two of the server's
+// tables when it is asked for, so one miss does not mean there is none.
 func (a *allocation) abandon(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
@@ -317,22 +360,50 @@ func (a *allocation) abandon(ctx context.Context) {
 		// A place that is not polled is dropped within a minute anyway.
 		_ = a.client.CancelQueuedAllocation(ctx, a.queueID)
 	}
-	devices, err := a.client.ListDevices(ctx)
-	if err != nil {
-		a.env.notify("Warning: could not check for a device left behind. See `mobilenext device list`.")
+	if a.doubtful {
+		a.giveBack(ctx)
 		return
 	}
-	for i := range devices {
-		device := &devices[i]
-		mine := (a.allocationID != "" && device.AllocationID == a.allocationID) ||
-			(a.ownsSession && device.SessionID == a.sessionID)
-		if !mine {
-			continue
-		}
-		if _, err := a.client.ReleaseDevice(ctx, device.ID); err != nil {
-			a.env.notify("Warning: device " + device.ID + " is still allocated. Run `mobilenext device release " + device.ID + "`.")
-			continue
-		}
-		a.env.notify("Gave back the device that was starting.")
+	if a.allocationID == "" && !a.unanswered {
+		return
 	}
+	for range cleanupAttempts {
+		if a.giveBack(ctx) {
+			a.env.notify("Gave back the device. One stopped in its first few minutes is charged the minimum session.")
+			return
+		}
+		if a.pause(ctx) != nil {
+			break
+		}
+	}
+	a.env.notify("Warning: could not confirm that no device was left running. " +
+		"Check `mobilenext device list`, and release any you do not want.")
+}
+
+// giveBack releases the attempt's device, and reports whether it did.
+func (a *allocation) giveBack(ctx context.Context) bool {
+	if a.allocationID != "" {
+		_, err := releaseByID(ctx, a.client, a.allocationID)
+		return err == nil
+	}
+	// The answer with the id never came. Only a session that this attempt made, and that has
+	// just one device, says which device is meant.
+	if !a.newSession {
+		return false
+	}
+	devices, err := a.client.ListDevices(ctx)
+	if err != nil {
+		return false
+	}
+	var found []string
+	for i := range devices {
+		if devices[i].SessionID == a.sessionID {
+			found = append(found, devices[i].ID)
+		}
+	}
+	if len(found) != 1 {
+		return false
+	}
+	_, err = a.client.ReleaseDevice(ctx, found[0])
+	return err == nil
 }

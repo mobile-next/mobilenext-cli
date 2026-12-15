@@ -66,12 +66,19 @@ type runtimeEnv struct {
 	version string
 	json    bool
 	jq      string
-	jqQuery *gojq.Query
-	device  string
+	// filter runs --jq.
+	filter func(value any) gojq.Iter
+	device string
 }
 
 // Run executes one command line and returns the process exit code.
 func Run(ctx context.Context, streams Streams, version string, args []string) int {
+	if streams.OutTerminal {
+		streams.Out = terminalWriter{streams.Out}
+	}
+	if streams.ErrTerminal {
+		streams.Err = terminalWriter{streams.Err}
+	}
 	env := &runtimeEnv{Streams: streams, version: version}
 	root := newRootCmd(env) //nolint:contextcheck // Commands get ctx from ExecuteContext below.
 	root.SetArgs(args)
@@ -93,14 +100,16 @@ func newRootCmd(env *runtimeEnv) *cobra.Command {
 
 Output is a table in a terminal and JSON when piped. Errors go to stderr, in the
 same format as the output: {"error":{"code","message","hint"}}, where hint says
-what to do next.
+what to do next. The error is the last line on stderr; a warning can come before it.
+A few commands print text or bytes whatever the output is; their help says so.
 
 ` + "`mobilenext docs --full`" + ` prints the whole reference on one page.
 
 Environment:
   MOBILENEXT_TOKEN    API key or token to use instead of the stored login
   MOBILENEXT_DEVICE   device to act on, instead of passing --device
-  MOBILENEXT_API_URL  API to talk to (default ` + api.DefaultBaseURL + `)
+  MOBILENEXT_API_URL  API to talk to (default ` + api.DefaultBaseURL + `).
+                      MOBILENEXT_TOKEN is sent there, so only name a server you trust
 
 ` + exitCodesHelp,
 		Example: `  mobilenext auth login
@@ -111,8 +120,8 @@ Environment:
 		Version:       env.version,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
-			return env.parseJQ()
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			return env.prepareJQ(cmd.Context())
 		},
 	}
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return &usageError{err: err} })
@@ -197,6 +206,10 @@ func (e *runtimeEnv) credential() (*url.URL, auth.Credential, error) {
 	base, err := e.baseURL()
 	if err != nil {
 		return nil, auth.Credential{}, err
+	}
+	// Before the store, which needs a home directory and a container may have none.
+	if credential, found := auth.FromEnv(e.Getenv); found {
+		return base, credential, nil
 	}
 	store, err := auth.NewStore(e.Getenv)
 	if err != nil {

@@ -50,13 +50,12 @@ JSON: the file, as in ` + "`mobilenext file get`" + `.`,
 			if build != (api.FileBuild{}) {
 				opts.Build = &build
 			}
-			opts.OnTransfer = env.notifyUpload
 
 			client, err := env.client()
 			if err != nil {
 				return err
 			}
-			file, err := client.UploadFile(cmd.Context(), args[0], opts)
+			file, err := env.upload(cmd.Context(), client, args[0], opts)
 			if err != nil {
 				return err
 			}

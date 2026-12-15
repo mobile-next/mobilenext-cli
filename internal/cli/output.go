@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -17,6 +19,10 @@ const (
 	byteUnit  = 1024
 )
 
+// errFilter is a mistake in --jq that only shows on real data. Output comes last, so whatever
+// the command does is done.
+var errFilter = errors.New("the command worked, but --jq failed on its output")
+
 // wantsJSON reports whether output is for a program rather than a person.
 func (e *runtimeEnv) wantsJSON() bool {
 	return e.askedForJSON() || !e.OutTerminal
@@ -27,17 +33,25 @@ func (e *runtimeEnv) askedForJSON() bool {
 	return e.json || e.jq != ""
 }
 
-// printText writes text as it is, less anything that could control the terminal.
+// printText writes text as it is.
 func (e *runtimeEnv) printText(text string) error {
-	if _, err := fmt.Fprintln(e.Out, printable(text)); err != nil {
+	if _, err := fmt.Fprintln(e.Out, text); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
 	return nil
 }
 
-// notify writes a line for the person running the command. It never mixes with the output.
+// notify writes a line the caller must not miss, also in a log.
 func (e *runtimeEnv) notify(message string) {
 	_, _ = fmt.Fprintln(e.Err, message)
+}
+
+// progress writes a line for a person who is waiting. It only goes to a terminal, so that a
+// program or a log finds just warnings and the error on stderr.
+func (e *runtimeEnv) progress(message string) {
+	if e.ErrTerminal {
+		e.notify(message)
+	}
 }
 
 // print writes value as JSON, or as the rows of a table in a terminal.
@@ -63,8 +77,9 @@ func writeJSON(out io.Writer, value any, indent bool) error {
 	return nil
 }
 
-// parseJQ runs before any command, so a mistyped expression cannot fail after a delete.
-func (e *runtimeEnv) parseJQ() error {
+// prepareJQ runs before any command, so a mistake in the expression cannot surface after a
+// delete. Parsing alone would let an unknown function through.
+func (e *runtimeEnv) prepareJQ(ctx context.Context) error {
 	if e.jq == "" {
 		return nil
 	}
@@ -72,7 +87,11 @@ func (e *runtimeEnv) parseJQ() error {
 	if err != nil {
 		return usagef("invalid --jq expression: %w", err)
 	}
-	e.jqQuery = query
+	code, err := gojq.Compile(query)
+	if err != nil {
+		return usagef("invalid --jq expression: %w", err)
+	}
+	e.filter = func(value any) gojq.Iter { return code.RunWithContext(ctx, value) }
 	return nil
 }
 
@@ -88,13 +107,13 @@ func (e *runtimeEnv) printFiltered(value any) error {
 		return fmt.Errorf("encode output: %w", err)
 	}
 
-	for results := e.jqQuery.Run(plain); ; {
+	for results := e.filter(plain); ; {
 		result, ok := results.Next()
 		if !ok {
 			return nil
 		}
 		if err, failed := result.(error); failed {
-			return fmt.Errorf("apply --jq: %w", err)
+			return fmt.Errorf("%w: %w", errFilter, err)
 		}
 		if text, isText := result.(string); isText {
 			if _, err := fmt.Fprintln(e.Out, text); err != nil {
@@ -113,7 +132,7 @@ func writeTable(out io.Writer, rows [][]string) error {
 	for _, row := range rows {
 		cells := make([]string, len(row))
 		for i, cell := range row {
-			cells[i] = printable(cell)
+			cells[i] = oneLine(cell)
 		}
 		if _, err := fmt.Fprintln(table, strings.Join(cells, "\t")); err != nil {
 			return fmt.Errorf("write output: %w", err)
@@ -125,15 +144,32 @@ func writeTable(out io.Writer, rows [][]string) error {
 	return nil
 }
 
-// printable drops control characters, so a name set by someone else cannot move the cursor
-// or rewrite the terminal. Newlines stay out of cells too; errors keep theirs.
+// terminalWriter keeps text set by someone else, such as the name of a file, from moving the
+// cursor or rewriting the screen. Both streams go through it when they are a terminal; a
+// program on the other end of a pipe gets the bytes as they are.
+type terminalWriter struct {
+	out io.Writer
+}
+
+func (w terminalWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(w.out, printable(string(p))); err != nil {
+		return 0, fmt.Errorf("write to the terminal: %w", err)
+	}
+	return len(p), nil
+}
+
 func printable(text string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t') || unicode.Is(unicode.Bidi_Control, r) {
 			return -1
 		}
 		return r
 	}, text)
+}
+
+// oneLine keeps a value from looking like more than one, in a table or in a question.
+func oneLine(text string) string {
+	return strings.Join(strings.Fields(printable(text)), " ")
 }
 
 // orDash shows an absent value.

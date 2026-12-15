@@ -19,6 +19,9 @@ import (
 // maxTokenBytes bounds what --with-token reads from stdin.
 const maxTokenBytes = 4096
 
+// errNoOrganization is a token the server knows, but would refuse for everything else.
+var errNoOrganization = errors.New("this login has no organization it can act on; it may be suspended")
+
 type loginFlags struct {
 	device          bool
 	withToken       bool
@@ -53,7 +56,8 @@ URL and a code to enter on any machine; that login acts on your first organizati
 For CI, set MOBILENEXT_TOKEN to an API key instead of logging in.
 
 The token is kept in the OS keyring. On a machine without one, --insecure-storage
-keeps it in ~/.config/mobilenext/credentials.json, readable by you only.`,
+keeps it in a plaintext file under ~/.config/mobilenext that only you can read, or
+under AppData on Windows, where it is as private as that folder.`,
 		Example: `  mobilenext auth login
   mobilenext auth login --device
   mobilenext auth login --with-token < key.txt`,
@@ -87,6 +91,9 @@ func runLogin(ctx context.Context, env *runtimeEnv, flags *loginFlags) error {
 	status, err := describeLogin(ctx, env, base, token)
 	if err != nil {
 		return err
+	}
+	if status.User.Organization == "" {
+		return errNoOrganization
 	}
 	status.Source = auth.SourceKeyring
 	save := store.SaveToKeyring
@@ -153,8 +160,8 @@ func newAuthLogoutCmd(env *runtimeEnv) *cobra.Command {
 		Short: "Forget the stored login",
 		Long: `Forget the stored login.
 
-This deletes the token from this machine. The server has no way to revoke it, so a
-copy made elsewhere keeps working until it expires.`,
+This deletes the token from this machine only. A copy made elsewhere keeps working: an
+API key until you delete it in the web console, and a login until it expires.`,
 		Args: exactArgs(),
 		RunE: func(_ *cobra.Command, _ []string) error { return runLogout(env) },
 	}

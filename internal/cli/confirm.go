@@ -27,7 +27,7 @@ func (e *runtimeEnv) confirmDelete(ctx context.Context, describe func() (string,
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(e.Err, "Delete %s, for your whole organization? [y/N] ", printable(what))
+	_, _ = fmt.Fprintf(e.Err, "Delete %s, for your whole organization? [y/N] ", oneLine(what))
 
 	answer, err := readLine(ctx, e.In)
 	if err != nil {

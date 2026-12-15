@@ -11,7 +11,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/zalando/go-keyring"
@@ -112,28 +113,36 @@ func TestDeviceLoginWaitsForApproval(t *testing.T) {
 	}
 }
 
-func newTestStore(t *testing.T, env map[string]string) (*Store, string) {
+func newTestStore(t *testing.T) *Store {
 	t.Helper()
 	keyring.MockInit()
 	dir := t.TempDir()
-	store, err := NewStore(func(name string) string {
-		if name == "XDG_CONFIG_HOME" {
-			return dir
-		}
-		return env[name]
-	})
+	store, err := NewStore(func(string) string { return dir })
 	if err != nil {
 		t.Fatal(err)
 	}
-	return store, filepath.Join(dir, "mobilenext", "credentials.json")
+	return store
+}
+
+func expectSource(t *testing.T, store *Store, want Source) {
+	t.Helper()
+	credential, err := store.Load("host")
+	if err != nil || credential.Source != want || credential.Token != wantToken {
+		t.Fatalf("credential = %+v, err = %v, want it from %s", credential, err, want)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestATokenIsOnlyForItsOwnHost(t *testing.T) {
-	store, _ := newTestStore(t, nil)
+	store := newTestStore(t)
 	for _, save := range []func(string, string) error{store.SaveToFile, store.SaveToKeyring} {
-		if err := save("app.mobilenext.ai", wantToken); err != nil {
-			t.Fatal(err)
-		}
+		must(t, save("app.mobilenext.ai", wantToken))
 		if _, err := store.Load("localhost:8080"); !errors.Is(err, ErrNotLoggedIn) {
 			t.Fatalf("err = %v", err)
 		}
@@ -141,33 +150,98 @@ func TestATokenIsOnlyForItsOwnHost(t *testing.T) {
 }
 
 func TestTheCredentialsFileIsPrivate(t *testing.T) {
-	store, path := newTestStore(t, nil)
-	if err := store.SaveToFile("host", wantToken); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v, err = %v", info.Mode(), err)
-	}
-
-	// Moving to the keyring leaves no plaintext copy behind.
-	if err := store.SaveToKeyring("host", wantToken); err != nil {
-		t.Fatal(err)
-	}
-	credential, err := store.Load("host")
-	if err != nil || credential.Source != SourceKeyring {
-		t.Fatalf("credential = %+v, err = %v", credential, err)
+	store := newTestStore(t)
+	must(t, store.SaveToFile("host", wantToken))
+	info, err := os.Stat(store.path("host"))
+	must(t, err)
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v", info.Mode())
 	}
 }
 
-func TestTheEnvironmentWins(t *testing.T) {
-	store, _ := newTestStore(t, map[string]string{TokenEnv: "mob_env"})
-	if err := store.SaveToFile("host", wantToken); err != nil {
-		t.Fatal(err)
+func TestATokenIsKeptInOnePlace(t *testing.T) {
+	store := newTestStore(t)
+	must(t, store.SaveToFile("host", wantToken))
+	must(t, store.SaveToKeyring("host", wantToken))
+	expectSource(t, store, SourceKeyring)
+	if content, err := os.ReadFile(store.path("host")); err != nil || strings.Contains(string(content), wantToken) {
+		t.Fatalf("a plaintext copy is left: %s, %v", content, err)
 	}
-	credential, err := store.Load("host")
-	if err != nil || credential.Token != "mob_env" || credential.Source != SourceEnv {
-		t.Fatalf("credential = %+v, err = %v", credential, err)
+
+	must(t, store.SaveToFile("host", wantToken))
+	expectSource(t, store, SourceFile)
+	if _, err := keyring.Get(keyringService, "host"); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("a copy is left in the keyring: %v", err)
+	}
+}
+
+var errLocked = errors.New("keyring is locked")
+
+func TestLogoutFailsWhileTheKeyringStillHasAToken(t *testing.T) {
+	store := newTestStore(t)
+	must(t, store.SaveToKeyring("host", wantToken))
+	keyring.MockInitWithError(errLocked)
+	must(t, store.SaveToFile("host", wantToken))
+	if err := store.Delete("host"); !errors.Is(err, errLocked) {
+		t.Fatalf("err = %v", err)
+	}
+	// The file copy is gone all the same, and the next logout still knows.
+	if _, err := store.Load("host"); !errors.Is(err, errLocked) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := store.Delete("host"); !errors.Is(err, errLocked) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAMachineWithoutAKeyring(t *testing.T) {
+	store := newTestStore(t)
+	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
+	if _, err := store.Load("host"); !errors.Is(err, ErrNotLoggedIn) {
+		t.Fatalf("load: %v", err)
+	}
+	if err := store.SaveToKeyring("host", wantToken); err == nil {
+		t.Fatal("saved to a keyring that is not there")
+	}
+	must(t, store.SaveToFile("host", wantToken))
+	expectSource(t, store, SourceFile)
+	must(t, store.Delete("host"))
+	if err := store.Delete("host"); !errors.Is(err, ErrNotLoggedIn) {
+		t.Fatalf("second logout: %v", err)
+	}
+}
+
+func TestALoginFromBeforeNotesIsNoted(t *testing.T) {
+	store := newTestStore(t)
+	must(t, keyring.Set(keyringService, "host", wantToken))
+	expectSource(t, store, SourceKeyring)
+	keyring.MockInitWithError(errLocked)
+	if err := store.Delete("host"); !errors.Is(err, errLocked) {
+		t.Fatalf("logout hid that the keyring has a token: %v", err)
+	}
+}
+
+func TestAFailedLoginKeepsTheOldOne(t *testing.T) {
+	store := newTestStore(t)
+	must(t, store.SaveToFile("host", wantToken))
+	keyring.MockInitWithError(errLocked)
+	if err := store.SaveToKeyring("host", "mob_new"); !errors.Is(err, errLocked) {
+		t.Fatalf("err = %v", err)
+	}
+	expectSource(t, store, SourceFile)
+}
+
+func TestTheLoginServerCannotRedirectALogin(t *testing.T) {
+	paths := []string{}
+	flow := newFlow(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	})
+	if _, err := flow.Device(t.Context()); !errors.Is(err, ErrLoginFailed) {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Join(paths, " ") != deviceCodePath {
+		t.Fatalf("requested %v", paths)
 	}
 }
 

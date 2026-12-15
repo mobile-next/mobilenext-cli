@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +13,9 @@ import (
 // MCP server use. It is not part of public-api.json.
 const rpcPath = "/rpc"
 
+// errBadAnswer means something other than the API answered, such as a proxy.
+var errBadAnswer = errors.New("the server sent an answer that makes no sense")
+
 type rpcRequest struct {
 	JSONRPC string `json:"jsonrpc"`
 	ID      int    `json:"id"`
@@ -20,8 +24,10 @@ type rpcRequest struct {
 }
 
 type rpcResponse struct {
-	Result json.RawMessage `json:"result"`
-	Error  *rpcError       `json:"error"`
+	JSONRPC string          `json:"jsonrpc"`
+	ID      int             `json:"id"`
+	Result  json.RawMessage `json:"result"`
+	Error   *rpcError       `json:"error"`
 }
 
 type rpcError struct {
@@ -40,8 +46,14 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 	if response.Error != nil {
 		return response.Error.asError()
 	}
+	if response.JSONRPC != request.JSONRPC || response.ID != request.ID {
+		return fmt.Errorf("%w: %s", errBadAnswer, method)
+	}
 	if out == nil {
 		return nil
+	}
+	if len(response.Result) == 0 || string(response.Result) == "null" {
+		return fmt.Errorf("%w: %s without a result", errBadAnswer, method)
 	}
 	if err := json.Unmarshal(response.Result, out); err != nil {
 		return fmt.Errorf("decode the %s result: %w", method, err)

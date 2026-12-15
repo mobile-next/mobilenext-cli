@@ -18,9 +18,13 @@ const (
 	// DefaultBaseURL is the production API.
 	DefaultBaseURL = "https://app.mobilenext.ai"
 
+	schemeHTTPS = "https"
+
 	requestTimeout = 60 * time.Second
 	// completeTimeout covers the server reading back and hashing a whole upload.
 	completeTimeout = 10 * time.Minute
+	// defaultStallTimeout also covers storage taking in an upload before it answers.
+	defaultStallTimeout = 2 * time.Minute
 	// maxResponseBytes bounds a JSON response held in memory.
 	maxResponseBytes = 32 << 20
 	// maxErrorMessage bounds how much of a non-JSON error body is shown.
@@ -54,11 +58,20 @@ type Client struct {
 	token     string
 	userAgent string
 	http      *http.Client
+	// storage moves file bytes over presigned links, which need no token.
+	storage *http.Client
+	// stallTimeout is how long a transfer may go without moving a byte.
+	stallTimeout time.Duration
 }
 
 // NewClient returns a client for base, which ParseBaseURL has validated.
 func NewClient(base *url.URL, token, userAgent string) *Client {
-	return &Client{base: base, token: token, userAgent: userAgent, http: &http.Client{}}
+	return &Client{
+		base: base, token: token, userAgent: userAgent, stallTimeout: defaultStallTimeout,
+		// The API does not redirect. Following one could take the token off https.
+		http:    &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		storage: &http.Client{CheckRedirect: checkStorageRedirect},
+	}
 }
 
 // ParseBaseURL validates the API origin. The token is sent to it, so it must be https,
@@ -75,7 +88,7 @@ func ParseBaseURL(raw string) (*url.URL, error) {
 }
 
 func isSafeTransport(u *url.URL) bool {
-	if u.Scheme == "https" {
+	if u.Scheme == schemeHTTPS {
 		return true
 	}
 	if u.Scheme != "http" {

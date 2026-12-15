@@ -55,7 +55,7 @@ func (f *Flow) post(ctx context.Context, path, contentType string, body io.Reade
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("User-Agent", f.UserAgent)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{CheckRedirect: refuseRedirect}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("reach the login server: %w", err)
 	}
@@ -66,6 +66,12 @@ func (f *Flow) post(ctx context.Context, path, contentType string, body io.Reade
 		return nil, fmt.Errorf("read login response: %w", err)
 	}
 	return &response{status: resp.StatusCode, body: data}, nil
+}
+
+// refuseRedirect hands a redirect back as the answer. Following one could take a login code
+// to another server, or off https.
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 func (r *response) isBusy() bool {

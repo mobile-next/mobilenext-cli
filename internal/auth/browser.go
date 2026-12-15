@@ -172,7 +172,7 @@ func HasBrowser(goos string, getenv func(string) string) bool {
 	if getenv("SSH_CONNECTION") != "" || getenv("SSH_TTY") != "" || getenv("CI") != "" {
 		return false
 	}
-	if goos == "darwin" || goos == "windows" {
+	if goos == "darwin" || goos == windows {
 		return true
 	}
 	return getenv("DISPLAY") != "" || getenv("WAYLAND_DISPLAY") != ""
@@ -187,7 +187,7 @@ func OpenBrowser(ctx context.Context, target string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		cmd = exec.CommandContext(ctx, "open", target) //nolint:gosec // target is the login URL built above.
-	case "windows":
+	case windows:
 		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", target) //nolint:gosec // target is the login URL built above.
 	default:
 		cmd = exec.CommandContext(ctx, "xdg-open", target) //nolint:gosec // target is the login URL built above.

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -28,9 +29,25 @@ var (
 	ErrFileRejected = errors.New("the server rejected the file")
 	// ErrNotReady means the file did not finish processing.
 	ErrNotReady = errors.New("the file is not ready")
+	// ErrIncomplete means fewer or more bytes arrived than the file has.
+	ErrIncomplete = errors.New("the download is incomplete")
+	// ErrStalled means a transfer stopped moving.
+	ErrStalled = errors.New("the transfer stalled")
+	// errTooManyRedirects ends a redirect loop.
+	errTooManyRedirects = errors.New("too many redirects")
 	// errUnsafeURL guards the presigned URLs the API hands out.
 	errUnsafeURL = errors.New("the API returned a transfer URL that is not https")
 )
+
+// UploadError is an upload that failed after the server had recorded the file. The record
+// takes up storage until the upload is finished, or the server sweeps it.
+type UploadError struct {
+	FileID string
+	Err    error
+}
+
+func (e *UploadError) Error() string { return "upload file " + e.FileID + ": " + e.Err.Error() }
+func (e *UploadError) Unwrap() error { return e.Err }
 
 // UploadOptions are the optional properties of a new file.
 type UploadOptions struct {
@@ -97,13 +114,17 @@ func (c *Client) UploadFile(ctx context.Context, path string, opts UploadOptions
 			opts.OnTransfer(size)
 		}
 		if err := c.putBytes(ctx, created.Upload, source, size); err != nil {
-			return nil, err
+			return nil, &UploadError{FileID: created.ID, Err: err}
 		}
 	}
 	if created.Status == FileStatusReady {
 		return &created.File, nil
 	}
-	return c.completeFile(ctx, created.ID)
+	file, err := c.completeFile(ctx, created.ID)
+	if err != nil {
+		return nil, &UploadError{FileID: created.ID, Err: err}
+	}
+	return file, nil
 }
 
 func (c *Client) completeFile(ctx context.Context, id string) (*File, error) {
@@ -118,9 +139,9 @@ func (c *Client) completeFile(ctx context.Context, id string) (*File, error) {
 		return file, nil
 	}
 	if file.FailureReason != nil {
-		return nil, fmt.Errorf("%w: %s (file %s)", ErrFileRejected, *file.FailureReason, file.ID)
+		return nil, fmt.Errorf("%w: %s", ErrFileRejected, *file.FailureReason)
 	}
-	return nil, fmt.Errorf("%w: status is %s (file %s)", ErrNotReady, file.Status, file.ID)
+	return nil, fmt.Errorf("%w: status is %s", ErrNotReady, file.Status)
 }
 
 // putBytes sends the file to its presigned URL. The URL is the credential there, so the
@@ -129,25 +150,8 @@ func (c *Client) putBytes(ctx context.Context, upload *fileUpload, source io.Rea
 	if _, err := source.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("rewind file: %w", err)
 	}
-	// NopCloser: the transport closes a request body, and the caller owns the file.
-	req, err := c.newTransferRequest(ctx, upload.Method, upload.URL, io.NopCloser(source))
-	if err != nil {
-		return err
-	}
-	for name, value := range upload.Headers {
-		req.Header.Set(name, value)
-	}
-	// Go takes the length from this field and ignores the header.
-	req.ContentLength = size
-
-	resp, err := c.transfer(req)
-	if err != nil {
-		return err
-	}
-	if err := resp.Body.Close(); err != nil {
-		return fmt.Errorf("finish upload: %w", err)
-	}
-	return nil
+	request := transferRequest{method: upload.Method, url: upload.URL, headers: upload.Headers, body: source, size: size}
+	return c.transfer(ctx, request, io.Discard)
 }
 
 // DownloadFile writes a file's bytes to w and checks them against its SHA-256.
@@ -168,50 +172,113 @@ func (c *Client) download(ctx context.Context, linkPath string, w io.Writer) err
 	if err := c.get(ctx, linkPath, nil, link); err != nil {
 		return err
 	}
-	req, err := c.newTransferRequest(ctx, http.MethodGet, link.URL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := c.transfer(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if _, err := io.Copy(w, resp.Body); err != nil {
-		return fmt.Errorf("download: %w", err)
-	}
-	return nil
+	return c.transfer(ctx, transferRequest{method: http.MethodGet, url: link.URL}, w)
 }
 
-func (c *Client) newTransferRequest(ctx context.Context, method, rawURL string, body io.Reader) (*http.Request, error) {
-	target, err := url.Parse(rawURL)
-	if err != nil || !isSafeTransport(target) {
-		return nil, errUnsafeURL
+type transferRequest struct {
+	method  string
+	url     string
+	headers map[string]string
+	// body is nil for a download.
+	body io.Reader
+	size int64
+}
+
+// watcher wraps a reader of a transfer, so that a transfer that stops moving is noticed.
+type watcher func(source io.Reader, uploading bool) io.Reader
+
+// transfer sends a request to a presigned link and writes the answer to w. How long it may
+// take depends on the size of the file, so it only ends when nothing moves any more.
+func (c *Client) transfer(ctx context.Context, request transferRequest, w io.Writer) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	watchdog := time.AfterFunc(c.stallTimeout, func() { cancel(ErrStalled) })
+	defer watchdog.Stop()
+	restart := func() { watchdog.Reset(c.stallTimeout) }
+	watch := func(source io.Reader, uploading bool) io.Reader {
+		if uploading {
+			// What was read is being sent, and the answer is waited for after the last of it.
+			return &watchedReader{source: source, before: func() {}, after: restart}
+		}
+		// Only storage is timed. Whoever takes the bytes, such as a pipe, may be slow.
+		return &watchedReader{source: source, before: restart, after: func() { watchdog.Stop() }}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, target.String(), body)
+
+	err := c.exchange(ctx, request, w, watch)
+	if errors.Is(context.Cause(ctx), ErrStalled) {
+		return fmt.Errorf("%w: nothing moved for %s", ErrStalled, c.stallTimeout)
+	}
+	return err
+}
+
+func (c *Client) exchange(ctx context.Context, request transferRequest, w io.Writer, watch watcher) error {
+	target, err := url.Parse(request.url)
+	if err != nil || !isSafeTransport(target) {
+		return errUnsafeURL
+	}
+	var body io.Reader
+	if request.body != nil {
+		body = watch(request.body, true)
+	}
+	req, err := http.NewRequestWithContext(ctx, request.method, target.String(), body)
 	if err != nil {
-		return nil, fmt.Errorf("build transfer: %w", err)
+		return fmt.Errorf("build transfer: %w", err)
+	}
+	for name, value := range request.headers {
+		req.Header.Set(name, value)
 	}
 	req.Header.Set("User-Agent", c.userAgent)
-	return req, nil
-}
+	// Go takes the length from this field and ignores the header.
+	req.ContentLength = request.size
 
-// transfer has no deadline of its own: how long it takes depends on the size of the file.
-func (c *Client) transfer(req *http.Request) (*http.Response, error) {
-	resp, err := c.http.Do(req)
+	resp, err := c.storage.Do(req)
 	if err != nil {
 		// A url.Error prints the URL, and a presigned URL is a credential.
 		if urlErr, ok := errors.AsType[*url.Error](err); ok {
 			err = urlErr.Err
 		}
-		return nil, fmt.Errorf("transfer file: %w", err)
+		return fmt.Errorf("transfer file: %w", err)
 	}
+	defer func() { _ = resp.Body.Close() }()
+
 	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
-		return nil, fmt.Errorf("%w: HTTP %d", ErrStorage, resp.StatusCode)
+		return fmt.Errorf("%w: HTTP %d", ErrStorage, resp.StatusCode)
 	}
-	return resp, nil
+	if _, err := io.Copy(w, watch(resp.Body, false)); err != nil {
+		return fmt.Errorf("transfer file: %w", err)
+	}
+	return nil
+}
+
+// checkStorageRedirect lets a link lead to storage, over https only. The link it came from is
+// a credential, so it is not passed on as the referrer.
+func checkStorageRedirect(req *http.Request, via []*http.Request) error {
+	const maxRedirects = 5
+	if len(via) >= maxRedirects {
+		return errTooManyRedirects
+	}
+	// Go repeats a redirected upload as a GET, which would look like it had worked.
+	if via[0].Method != http.MethodGet {
+		return http.ErrUseLastResponse
+	}
+	// http to this machine is for local development, and does not follow from https.
+	if !isSafeTransport(req.URL) || (via[0].URL.Scheme == schemeHTTPS && req.URL.Scheme != schemeHTTPS) {
+		return errUnsafeURL
+	}
+	req.Header.Del("Referer")
+	return nil
+}
+
+type watchedReader struct {
+	source io.Reader
+	before func()
+	after  func()
+}
+
+func (r *watchedReader) Read(p []byte) (int, error) {
+	r.before()
+	defer r.after()
+	return r.source.Read(p) //nolint:wrapcheck // io.Reader must return io.EOF as it is.
 }
 
 // uploadFilename returns path's name with the characters the API refuses replaced.
