@@ -213,10 +213,15 @@ func (s *Store) Delete(host string) error {
 	if saved.Token == "" && keyringErr != nil {
 		result = ErrNotLoggedIn
 	}
-	if keyringErr != nil && !errors.Is(keyringErr, keyring.ErrNotFound) && !errors.Is(keyringErr, keyring.ErrUnsupportedPlatform) {
+	if isInconclusive(keyringErr) {
 		return errors.Join(result, fmt.Errorf("%w: %w", ErrKeyringUnchecked, keyringErr))
 	}
 	return result
+}
+
+// isInconclusive reports whether a failed delete leaves open if the keyring has a token.
+func isInconclusive(err error) bool {
+	return err != nil && !errors.Is(err, keyring.ErrNotFound) && !errors.Is(err, keyring.ErrUnsupportedPlatform)
 }
 
 func (s *Store) path(host string) string {
