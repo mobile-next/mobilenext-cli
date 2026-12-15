@@ -45,6 +45,8 @@ type sandboxMac struct {
 	dropAnswers atomic.Int32
 	// refuse answers every call with an error, as the server does for a sandbox it lost.
 	refuse atomic.Bool
+	// refuseWith, when set, is the JSON-RPC code of every answer.
+	refuseWith atomic.Int32
 }
 
 func newSandboxMac(t *testing.T) (*sandboxMac, terminal) {
@@ -72,6 +74,10 @@ func (m *sandboxMac) serve(w http.ResponseWriter, r *http.Request) {
 			Content   string `json:"content"`
 		} `json:"params"`
 	}{}
+	if code := m.refuseWith.Load(); code != 0 {
+		respond(http.StatusOK, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"error":{"code":%d,"message":"refused"}}`, code))(w, r)
+		return
+	}
 	if err := json.Unmarshal(body, &call); err != nil || len(body) > serverBodyLimit || call.Params.SandboxID != sandboxID ||
 		m.refuse.Load() {
 		respond(http.StatusOK, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Server error","data":"internal error"}}`)(w, r)
@@ -945,5 +951,44 @@ func TestTheOnlySandboxIsFoundOnEveryPage(t *testing.T) {
 	loggedIn(fake).run("sandbox", "release").expectExit(t, exitUsage)
 	if len(fake.requests) != 2 || fake.requests[1].query != "cursor=next&mine=true" {
 		t.Fatalf("requests: %s, query %q", fake.routes(), fake.requests[len(fake.requests)-1].query)
+	}
+}
+
+func TestTheOnlySandboxIsNotTakenFromAPartialListing(t *testing.T) {
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/sandboxes": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("cursor") == "" {
+				respond(http.StatusOK, `{"object":"list","data":[`+sandboxJSON(sandboxID, "ready")+`],"nextCursor":"next"}`)(w, r)
+				return
+			}
+			respond(http.StatusOK, `{"object":"list","data":null}`)(w, r)
+		},
+	})
+	loggedIn(fake).run("sandbox", "release").expectExit(t, exitFailure)
+	if strings.Contains(fake.routes(), "/release") {
+		t.Fatalf("requests: %s", fake.routes())
+	}
+}
+
+func TestExecRemovesTheFilesOfAnEndedCommandWhoseOutputCannotBeRead(t *testing.T) {
+	_, user := newSandboxMac(t)
+	root := t.TempDir()
+	user.jobRoot = root
+	got := user.run("sandbox", "exec", "--env", "ROOT="+root, `echo hi; chmod 000 "$ROOT"/mobilenext-exec-*/out`)
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, "not all of its output")
+	if left, _ := os.ReadDir(root); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+}
+
+func TestExecWithAnExpiredTokenSaysToLogIn(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	mac.refuseWith.Store(-32002)
+	got := user.run("sandbox", "exec", "--sandbox", sandboxID, "true")
+	got.expectExit(t, exitAuth)
+	expectContains(t, got.stderr, "MOBILENEXT_TOKEN")
+	if strings.Contains(got.stderr, "sandbox list") {
+		t.Fatalf("stderr = %s", got.stderr)
 	}
 }

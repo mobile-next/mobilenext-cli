@@ -62,7 +62,15 @@ func (c *Client) ListSandboxes(ctx context.Context, mine bool) ([]Sandbox, error
 		query := url.Values{}
 		request.apply(query)
 		setTrue(query, "mine", mine)
-		return getPage[Sandbox](ctx, c, "/api/v1/sandboxes", query)
+		page := &Page[Sandbox]{}
+		if err := c.get(ctx, "/api/v1/sandboxes", query, page); err != nil {
+			return nil, err
+		}
+		// The server sends [] for none. A page without a list leaves the others unknown.
+		if page.Data == nil {
+			return nil, fmt.Errorf("%w: a page without a list of sandboxes", errBadAnswer)
+		}
+		return page, nil
 	})
 	if err != nil {
 		return nil, err

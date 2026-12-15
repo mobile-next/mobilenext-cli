@@ -345,7 +345,11 @@ func (j *job) explain(ctx context.Context, start string, err error) error {
 	case ctx.Err() != nil, errors.Is(err, errNotStarted), errors.Is(err, errJobGone), errors.Is(err, errNoExitCode):
 		return err
 	case start != "" && refused && !isTransient(err) && !j.mayHaveStarted:
-		// The server does not say why it refuses a sandbox that is not the caller's.
+		// The server does not say why it refuses a sandbox that is not the caller's. A refusal
+		// that says more, such as an expired token, keeps its own hint.
+		if apiErr, _ := errors.AsType[*api.Error](err); j.env.classifyAPI(apiErr).hint != "" {
+			return err
+		}
 		return withHint(err, hintListSandboxes)
 	case j.finished:
 		return fmt.Errorf("%w: %v", errLostOutput, err) //nolint:errorlint // As below.
@@ -436,7 +440,7 @@ x=$(cat "$d/exit" 2>/dev/null)
 fi
 part() { /usr/bin/perl -MMIME::Base64 -e 'my ($f, $data); open($f, "<", $ARGV[0]) or exit 1;
 seek($f, $ARGV[1], 0) or exit 1; defined(read($f, $data, $ARGV[2])) or exit 1; print encode_base64($data, "")' "$1" "$2" %d; }
-po=$(part "$d/out" $o) && pe=$(part "$d/err" $e) || { reply unreadable "" "" ""; exit 0; }
+po=$(part "$d/out" $o) && pe=$(part "$d/err" $e) || { reply unreadable "$x" "" ""; exit 0; }
 reply ok "$x" "$po" "$pe"
 `, shellQuote(j.dir()), start, j.outRead, j.errRead, pollTicks, outputChunk)
 
@@ -453,6 +457,8 @@ reply ok "$x" "$po" "$pe"
 	case reply[0] == "noexit":
 		return nil, errNoExitCode
 	case reply[0] == "unreadable":
+		// Its exit code says whether the command ended, and so whether to remove its files.
+		j.finished = j.finished || reply[1] != ""
 		return nil, fmt.Errorf("%w: could not read the command's output there", errScript)
 	case reply[0] != "ok":
 		return nil, fmt.Errorf("%w: %q", errScript, reply[0])
