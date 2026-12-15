@@ -40,6 +40,25 @@ type Streams struct {
 
 	// pollInterval is the pause between checks on a device that is starting.
 	pollInterval time.Duration
+	// jobRoot and copyLimit, when set, replace defaultJobRoot and maxCopyBytes in tests.
+	jobRoot   string
+	copyLimit int64
+}
+
+// jobFolder is the directory in the sandbox where commands keep their files.
+func (s *Streams) jobFolder() string {
+	if s.jobRoot != "" {
+		return s.jobRoot
+	}
+	return defaultJobRoot
+}
+
+// maxCopy is the most bytes a file copied into or out of a sandbox can have.
+func (s *Streams) maxCopy() int64 {
+	if s.copyLimit != 0 {
+		return s.copyLimit
+	}
+	return maxCopyBytes
 }
 
 // SystemStreams returns the process's own streams.
@@ -67,19 +86,24 @@ type runtimeEnv struct {
 	json    bool
 	jq      string
 	// filter runs --jq.
-	filter func(value any) gojq.Iter
-	device string
+	filter  func(value any) gojq.Iter
+	device  string
+	sandbox string
+	// rawOut and rawErr pass on the output of a command in a sandbox, colors and all.
+	rawOut io.Writer
+	rawErr io.Writer
 }
 
 // Run executes one command line and returns the process exit code.
 func Run(ctx context.Context, streams Streams, version string, args []string) int {
+	rawOut, rawErr := streams.Out, streams.Err
 	if streams.OutTerminal {
 		streams.Out = terminalWriter{streams.Out}
 	}
 	if streams.ErrTerminal {
 		streams.Err = terminalWriter{streams.Err}
 	}
-	env := &runtimeEnv{Streams: streams, version: version}
+	env := &runtimeEnv{Streams: streams, version: version, rawOut: rawOut, rawErr: rawErr}
 	root := newRootCmd(env) //nolint:contextcheck // Commands get ctx from ExecuteContext below.
 	root.SetArgs(args)
 	root.SetIn(streams.In)
@@ -108,6 +132,7 @@ A few commands print text or bytes whatever the output is; their help says so.
 Environment:
   MOBILENEXT_TOKEN    API key or token to use instead of the stored login
   MOBILENEXT_DEVICE   device to act on, instead of passing --device
+  MOBILENEXT_SANDBOX  sandbox to act on, instead of passing --sandbox
   MOBILENEXT_API_URL  API to talk to (default ` + api.DefaultBaseURL + `).
                       MOBILENEXT_TOKEN is sent there, so only name a server you trust
 
@@ -129,7 +154,7 @@ Environment:
 	root.PersistentFlags().StringVar(&env.jq, "jq", "", "filter the JSON output with a jq `expression`")
 
 	addCommands(root, newAppCmd(env), newArtifactCmd(env), newAuthCmd(env), newBillingCmd(env),
-		newDeviceCmd(env), newDocsCmd(env), newFileCmd(env), newSessionCmd(env))
+		newDeviceCmd(env), newDocsCmd(env), newFileCmd(env), newSandboxCmd(env), newSessionCmd(env))
 	return root
 }
 

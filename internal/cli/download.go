@@ -44,6 +44,8 @@ type download struct {
 	size int64
 	// write writes the bytes. An error means they are not to be kept.
 	write func(w io.Writer) error
+	// result, when set, is the JSON output for a file saved at path.
+	result func(path string) any
 }
 
 // checkOutput refuses a terminal before anything is fetched.
@@ -62,7 +64,7 @@ func (f *downloadFlags) save(env *runtimeEnv, item *download) error {
 	path := f.output
 	if path == "" {
 		// The name comes from whoever made the file, so it may only name a file here.
-		if !filepath.IsLocal(item.name) || filepath.Base(item.name) != item.name || item.name == "." {
+		if !isLocalName(item.name) {
 			return errUnsafeFilename
 		}
 		path = item.name
@@ -73,10 +75,20 @@ func (f *downloadFlags) save(env *runtimeEnv, item *download) error {
 	if err := writeAtomically(path, f.force, item.write); err != nil {
 		return err
 	}
+	var result any = downloadResult{ID: item.id, Path: path, Bytes: item.size}
+	if item.result != nil {
+		result = item.result(path)
+	}
 	return env.print(
-		downloadResult{ID: item.id, Path: path, Bytes: item.size},
+		result,
 		[][]string{{fmt.Sprintf("Saved %s (%s).", path, formatSize(item.size))}},
 	)
+}
+
+// isLocalName reports whether name is only a file name here, one that cannot lead into
+// another folder.
+func isLocalName(name string) bool {
+	return filepath.IsLocal(name) && filepath.Base(name) == name && name != "."
 }
 
 func checkTarget(path string, force bool) error {

@@ -140,14 +140,32 @@ func (d *Control) OpenURL(ctx context.Context, target string) error {
 	return d.call(ctx, "device.url", deviceParams{"url": target}, nil)
 }
 
-// InstalledApp is an app on a device.
+// InstalledApp is an app on a device. Its fields are named as in App and File.
 type InstalledApp struct {
-	BundleID    string `json:"packageName"`
-	Name        string `json:"appName,omitempty"`
+	BundleID    string `json:"bundleId"`
+	Name        string `json:"name,omitempty"`
 	Version     string `json:"version,omitempty"`
-	BuildNumber string `json:"versionCode,omitempty"`
+	BuildNumber string `json:"buildNumber,omitempty"`
 	// Activity is the screen in front, on the foreground app only.
 	Activity string `json:"activity,omitempty"`
+}
+
+// UnmarshalJSON reads the names that devices use, which are Android's on every platform.
+func (a *InstalledApp) UnmarshalJSON(data []byte) error {
+	wire := struct {
+		PackageName string `json:"packageName"`
+		AppName     string `json:"appName"`
+		Version     string `json:"version"`
+		VersionCode string `json:"versionCode"`
+		Activity    string `json:"activity"`
+	}{}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err //nolint:wrapcheck // The caller names the request.
+	}
+	*a = InstalledApp{
+		BundleID: wire.PackageName, Name: wire.AppName, Version: wire.Version, BuildNumber: wire.VersionCode, Activity: wire.Activity,
+	}
+	return nil
 }
 
 // LaunchOptions are passed to an app as it starts.

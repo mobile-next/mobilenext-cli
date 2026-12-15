@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -279,6 +280,40 @@ func TestAnAllocationTheListLeavesOutCanStillBeReleased(t *testing.T) {
 	if id := fake.lastRPC(t).Params["deviceId"]; id != allocationID {
 		t.Fatalf("released %v", id)
 	}
+}
+
+func TestAReleaseThatCannotLookTheDeviceUpIsNotNotFound(t *testing.T) {
+	_, user := deviceAPI(t, answers{"fleet.release": {"error:-32020"}, "devices.list": {"error:-32050"}})
+	got := user.run("device", "release", allocationID)
+	got.expectExit(t, exitTimeout)
+	expectContains(t, got.stderr, `"code":"device_timeout"`)
+
+	// The refusal is the answer, whatever a look would say.
+	fake, user := deviceAPI(t, answers{"fleet.release": {"error:-32003"}, "devices.list": {"error:-32050"}})
+	expectContains(t, user.run("device", "release", allocationID).stderr, `"code":"forbidden"`)
+	if calls := len(fake.rpcCalls(t)); calls != 1 {
+		t.Fatalf("%d calls", calls)
+	}
+
+	// No list is not an empty list.
+	_, user = deviceAPI(t, answers{"fleet.release": {"error:-32020"}, "devices.list": {`{}`}})
+	user.run("device", "release", allocationID).expectExit(t, exitFailure)
+
+	_, user = deviceAPI(t, answers{"fleet.release": {"error:-32020"}, "devices.list": {noDevices}})
+	user.run("device", "release", allocationID).expectExit(t, exitNotFound)
+}
+
+func TestLogoutWarnsWhenTheKeyringIsLocked(t *testing.T) {
+	user := terminal{
+		env:   map[string]string{"MOBILENEXT_API_URL": accountAPI(t).URL, "XDG_CONFIG_HOME": t.TempDir()},
+		stdin: goodToken,
+	}
+	keyring.MockInitWithError(errors.New("locked"))
+	user.run("auth", "login", "--with-token", "--insecure-storage").expectExit(t, exitOK)
+	got := user.run("auth", "logout")
+	got.expectExit(t, exitOK)
+	expectContains(t, got.stderr, "could not be checked")
+	expectContains(t, got.stdout, `"loggedOut":true`)
 }
 
 func TestForceReplacesALinkThatLeadsNowhere(t *testing.T) {

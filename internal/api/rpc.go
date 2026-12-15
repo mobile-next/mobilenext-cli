@@ -68,29 +68,45 @@ func (e *rpcError) asError() *Error {
 	if e.Data != "" && !strings.Contains(message, e.Data) {
 		message = e.Data
 	}
-	return &Error{Code: rpcCodeName(e.Code), Message: message}
+	if name, known := rpcCodeNames()[e.Code]; known {
+		return &Error{Code: name, Message: message}
+	}
+	// The number is for whoever has to look it up. A script has nothing to match it with.
+	return &Error{Code: "unknown_error", Message: fmt.Sprintf("%s (server code %d)", message, e.Code)}
 }
 
-// rpcCodeName names the codes of mobilefleet-server/pkg/jsonrpc a script may want to match.
-func rpcCodeName(code int) string {
-	switch code {
-	case -32601:
-		return "method_not_found"
-	case -32602:
-		return "invalid_params"
-	case -32003:
-		return "forbidden"
-	case -32010:
-		return "device_not_found"
-	case -32020:
-		return "device_not_allocated"
-	case -32021:
-		return "device_unavailable"
-	case -32027:
-		return "device_provisioning"
-	case -32050:
-		return "device_timeout"
-	default:
-		return fmt.Sprintf("rpc_%d", code)
+// rpcCodeNames names the codes of mobilefleet-server/pkg/jsonrpc. A problem that the REST API
+// has too goes by the name it has there.
+func rpcCodeNames() map[int]string {
+	return map[int]string{
+		-32700: "invalid_body",
+		-32600: "invalid_request",
+		-32601: "method_not_found",
+		-32602: "invalid_params",
+		-32603: "internal_error",
+		-32000: "server_error",
+		-32001: "unauthorized",
+		-32002: "token_expired",
+		-32003: "forbidden",
+		-32010: "device_not_found",
+		-32011: "file_not_found",
+		-32020: "device_not_allocated",
+		-32021: "device_unavailable",
+		-32022: "no_device_available",
+		-32023: "concurrency_limit",
+		-32024: "server_draining",
+		-32025: "account_suspended",
+		-32026: "insufficient_credits",
+		-32027: "device_provisioning",
+		-32028: "not_eligible",
+		-32029: "incompatible_os_version",
+		-32030: "too_many_connections",
+		-32031: "file_too_large",
+		-32032: "no_compatible_device",
+		-32033: "billing_blocked",
+		-32040: "invalid_filename",
+		-32041: "invalid_filesize",
+		-32042: "upload_failed",
+		-32050: "device_timeout",
 	}
 }

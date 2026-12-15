@@ -88,6 +88,11 @@ type terminal struct {
 	interactive bool
 	// slow pauses long enough between checks for a timeout to pass.
 	slow bool
+	// jobRoot and copyLimit replace those of the CLI when set.
+	jobRoot   string
+	copyLimit int64
+	// out and errOut, when set, take stdout and stderr instead.
+	out, errOut io.Writer
 }
 
 type result struct {
@@ -109,12 +114,22 @@ func (tt terminal) runContext(ctx context.Context, args ...string) result {
 	if tt.slow {
 		pollInterval = 100 * time.Millisecond
 	}
+	var out io.Writer = &stdout
+	if tt.out != nil {
+		out = tt.out
+	}
+	var errOut io.Writer = &stderr
+	if tt.errOut != nil {
+		errOut = tt.errOut
+	}
 	exit := Run(ctx, Streams{
-		In: strings.NewReader(tt.stdin), Out: &stdout, Err: &stderr,
+		In: strings.NewReader(tt.stdin), Out: out, Err: errOut,
 		InTerminal: tt.interactive, OutTerminal: tt.interactive, ErrTerminal: tt.interactive,
 		Getenv: func(name string) string { return tt.env[name] },
 
 		pollInterval: pollInterval,
+		jobRoot:      tt.jobRoot,
+		copyLimit:    tt.copyLimit,
 	}, "test", args)
 	return result{exit: exit, stdout: stdout.String(), stderr: stderr.String()}
 }
@@ -230,6 +245,42 @@ func TestSessionListSendsItsFiltersAndFollowsEveryPage(t *testing.T) {
 	if fake.requests[0].authorization != "Bearer "+goodToken {
 		t.Fatalf("authorization = %q", fake.requests[0].authorization)
 	}
+}
+
+func TestASessionShowsItsSandboxesUnderEitherName(t *testing.T) {
+	const sandbox = `[{"id":"mac-1","status":"ready","image":"macos-26"}]`
+	session := func(fields string) string { return `{"id":"` + sessionID + `","devices":[],` + fields + `}` }
+	get, list := []string{"session", "get", sessionID}, []string{"session", "list"}
+	for name, tt := range map[string]struct {
+		body   string
+		args   []string
+		filter string
+	}{
+		"sandboxes":      {session(`"sandboxes":` + sandbox), get, ".sandboxes[].id"},
+		"instances":      {session(`"instances":` + sandbox), get, ".sandboxes[].id"},
+		"sandboxes wins": {session(`"sandboxes":` + sandbox + `,"instances":[{"id":"old"}]`), get, ".sandboxes[].id"},
+		"listed":         {`{"object":"list","data":[` + session(`"instances":`+sandbox) + `]}`, list, ".data[].sandboxes[].id"},
+	} {
+		fake := newFakeAPI(t, map[string]http.HandlerFunc{
+			"GET /api/v1/sessions/" + sessionID: respond(http.StatusOK, tt.body),
+			"GET /api/v1/sessions":              respond(http.StatusOK, tt.body),
+		})
+		if got := loggedIn(fake).run(append(tt.args, "--jq", tt.filter)...); got.stdout != "mac-1\n" {
+			t.Errorf("%s: stdout = %q", name, got.stdout)
+		}
+		if got := loggedIn(fake).run(tt.args...); strings.Contains(got.stdout, "instances") {
+			t.Errorf("%s: the output still says instances: %s", name, got.stdout)
+		}
+	}
+
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/sessions/" + sessionID: respond(http.StatusOK, session(`"instances":`+sandbox)),
+	})
+	person := loggedIn(fake)
+	person.interactive = true
+	table := person.run(get...).stdout
+	expectContains(t, table, "Sandbox ")
+	expectContains(t, table, " macos-26, ready, mac-1\n")
 }
 
 func TestAnEmptyListIsStillAJSONArray(t *testing.T) {

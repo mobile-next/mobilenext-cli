@@ -24,10 +24,12 @@ make build                                    # ./mobilenext
 | | `snapshot`, `screenshot`, `url`, `logs`, `orientation` |
 | | `app`: `list`, `foreground`, `launch`, `terminate`, `uninstall` |
 | | `io`: `tap`, `doubletap`, `longpress`, `swipe`, `drag`, `pinch`, `button`, `keys`, `text`, `fill`, `keyboard`, `clipboard` |
+| `sandbox` | `allocate`, `list`, `get`, `release`, `exec`, `push`, `pull` |
 | `artifact` | `list`, `get`, `download`, `delete` |
 | `billing` | `balance`, `usage` |
 
-Device commands act on `--device`, else `$MOBILENEXT_DEVICE`, else your only device.
+Device commands act on `--device`, else `$MOBILENEXT_DEVICE`, else your only device. Sandbox
+commands do the same with `--sandbox` and `$MOBILENEXT_SANDBOX`.
 
 ## Scripts and CI
 
@@ -35,7 +37,7 @@ Set `MOBILENEXT_TOKEN` to an API key instead of logging in.
 
 Output is JSON when piped, or with `--json`, and `--jq` filters it. The exceptions are
 `device snapshot`, `docs` and `auth token`, which print text, and `--output -`, which writes
-the bytes of a file. Errors are then JSON on
+the bytes of a file. `sandbox exec` passes on the output and the exit code of the command. Errors are then JSON on
 stderr: `{"error":{"code","message","hint"}}`, where `hint` says what to run next.
 The error is the last line; a warning can come before it, and progress is only shown in a
 terminal. `mobilenext --help` lists the exit codes, and `mobilenext docs --full` prints the whole
