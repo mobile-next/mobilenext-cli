@@ -534,3 +534,19 @@ func TestBalanceReadsAsTimeInATerminal(t *testing.T) {
 	expectContains(t, got.stdout, "3h10m0s")
 	expectContains(t, got.stdout, "$25.00")
 }
+
+func TestAnInstalledAppIsNamedLikeAStoredOne(t *testing.T) {
+	_, user := deviceAPI(t, answers{
+		"device.apps.list": {`[{"packageName":"com.acme.shop","appName":"Shop","version":"4.2.0","versionCode":"4201"}]`},
+	})
+	got := user.run("device", "app", "list", "--device", serial)
+	want := `{"object":"list","data":[{"bundleId":"com.acme.shop","name":"Shop","version":"4.2.0","buildNumber":"4201"}]}` + "\n"
+	if got.stdout != want {
+		t.Fatalf("stdout = %s, stderr = %s", got.stdout, got.stderr)
+	}
+}
+
+func TestAnExpiredTokenOverRPCMeansLogIn(t *testing.T) {
+	_, user := deviceAPI(t, answers{"devices.list": {"error:-32002"}})
+	user.run("device", "list").expectExit(t, exitAuth)
+}

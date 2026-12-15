@@ -65,13 +65,13 @@ func (m *sandboxMac) serve(w http.ResponseWriter, r *http.Request) {
 	call := struct {
 		Method string `json:"method"`
 		Params struct {
-			HostID  string `json:"sandboxId"`
-			Command string `json:"command"`
-			Path    string `json:"path"`
-			Content string `json:"content"`
+			SandboxID string `json:"sandboxId"`
+			Command   string `json:"command"`
+			Path      string `json:"path"`
+			Content   string `json:"content"`
 		} `json:"params"`
 	}{}
-	if err := json.Unmarshal(body, &call); err != nil || len(body) > serverBodyLimit || call.Params.HostID != sandboxID ||
+	if err := json.Unmarshal(body, &call); err != nil || len(body) > serverBodyLimit || call.Params.SandboxID != sandboxID ||
 		m.refuse.Load() {
 		respond(http.StatusOK, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Server error","data":"internal error"}}`)(w, r)
 		return
@@ -771,5 +771,17 @@ func TestPullTakesNoMoreThanTheSizeItLookedAt(t *testing.T) {
 	got.expectExit(t, exitOK)
 	if got.stdout != "first" {
 		t.Fatalf("stdout = %q", got.stdout)
+	}
+}
+
+func TestASandboxWithoutASessionIsNotReleasedFromHere(t *testing.T) {
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/sandboxes": sandboxList(strings.Replace(sandboxJSON(sandboxID, "ready"), sessionID, "", 1)),
+	})
+	got := loggedIn(fake).run("sandbox", "release", sandboxID)
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, "belongs to a chat")
+	if len(fake.requests) != 1 {
+		t.Fatalf("requests: %s", fake.routes())
 	}
 }

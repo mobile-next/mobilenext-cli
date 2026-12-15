@@ -193,6 +193,10 @@ func (c *Client) ListDevices(ctx context.Context) ([]Device, error) {
 	if err := c.call(ctx, "devices.list", struct{}{}, &result); err != nil {
 		return nil, err
 	}
+	// The server sends [] for none. Without a list it is not known whether a device is running.
+	if result.Devices == nil {
+		return nil, fmt.Errorf("%w: no list of devices", errBadAnswer)
+	}
 	return result.Devices, nil
 }
 

@@ -284,7 +284,20 @@ func TestAnAllocationTheListLeavesOutCanStillBeReleased(t *testing.T) {
 
 func TestAReleaseThatCannotLookTheDeviceUpIsNotNotFound(t *testing.T) {
 	_, user := deviceAPI(t, answers{"fleet.release": {"error:-32020"}, "devices.list": {"error:-32050"}})
-	user.run("device", "release", allocationID).expectExit(t, exitTimeout)
+	got := user.run("device", "release", allocationID)
+	got.expectExit(t, exitTimeout)
+	expectContains(t, got.stderr, `"code":"device_timeout"`)
+
+	// The refusal is the answer, whatever a look would say.
+	fake, user := deviceAPI(t, answers{"fleet.release": {"error:-32003"}, "devices.list": {"error:-32050"}})
+	expectContains(t, user.run("device", "release", allocationID).stderr, `"code":"forbidden"`)
+	if calls := len(fake.rpcCalls(t)); calls != 1 {
+		t.Fatalf("%d calls", calls)
+	}
+
+	// No list is not an empty list.
+	_, user = deviceAPI(t, answers{"fleet.release": {"error:-32020"}, "devices.list": {`{}`}})
+	user.run("device", "release", allocationID).expectExit(t, exitFailure)
 
 	_, user = deviceAPI(t, answers{"fleet.release": {"error:-32020"}, "devices.list": {noDevices}})
 	user.run("device", "release", allocationID).expectExit(t, exitNotFound)

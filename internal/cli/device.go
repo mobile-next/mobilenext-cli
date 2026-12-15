@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -148,11 +149,18 @@ func isHere(ctx context.Context, client *api.Client, sessionID string) (bool, er
 	return err == nil, err
 }
 
+// mayBeRunning reports whether a release was refused because the id is that of an allocation
+// whose device has started since. Any other refusal is the answer.
+func mayBeRunning(err error) bool {
+	apiErr, fromAPI := errors.AsType[*api.Error](err)
+	return fromAPI && slices.Contains([]string{codeNotAllocated, "device_not_found", codeProvisioning}, apiErr.Code)
+}
+
 // releaseByID releases a device by its serial or its allocation id. The server only knows
 // the allocation id while the device is starting, so after that it is looked up.
 func releaseByID(ctx context.Context, client *api.Client, id string) (*api.ReleasedDevice, error) {
 	released, err := client.ReleaseDevice(ctx, id)
-	if err == nil || !isUUID(id) {
+	if err == nil || !isUUID(id) || !mayBeRunning(err) {
 		return released, err
 	}
 	device, findErr := findDevice(ctx, client, id)

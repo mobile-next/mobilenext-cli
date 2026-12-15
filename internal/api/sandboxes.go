@@ -19,10 +19,11 @@ const (
 
 // Sandbox is a Mac allocated in the organization.
 type Sandbox struct {
-	ID        string `json:"id"`
-	Status    string `json:"status"`
-	OS        string `json:"os"`
-	Image     string `json:"image"`
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	OS     string `json:"os"`
+	Image  string `json:"image"`
+	// SessionID is empty for a sandbox that a chat allocated outside a session.
 	SessionID string `json:"sessionId"`
 	// AllocatedBy is an email. Only a listing has it.
 	AllocatedBy string    `json:"allocatedBy,omitempty"`
@@ -54,7 +55,7 @@ func sandboxPath(sessionID, id string) string {
 }
 
 // ListSandboxes returns the organization's running and starting sandboxes, or only the
-// caller's. The route is not in public-api.json yet.
+// caller's.
 func (c *Client) ListSandboxes(ctx context.Context, mine bool) ([]Sandbox, error) {
 	query := url.Values{}
 	setTrue(query, "mine", mine)

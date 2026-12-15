@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -175,5 +176,14 @@ func parseError(status int, body []byte) *Error {
 	if message == "" {
 		message = http.StatusText(status)
 	}
-	return &Error{Status: status, Code: fmt.Sprintf("http_%d", status), Message: message}
+	return &Error{Status: status, Code: statusCodeName(status), Message: message}
+}
+
+// statusCodeName is "bad_gateway" for 502, in the style of the API's own codes.
+func statusCodeName(status int) string {
+	name := strings.ToLower(http.StatusText(status))
+	if name == "" {
+		return "unexpected_status"
+	}
+	return strings.NewReplacer(" ", "_", "-", "_", "'", "").Replace(name)
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -172,5 +173,24 @@ func TestAPlaceInLineNeedsAnID(t *testing.T) {
 	})
 	if _, err := client.AllocateDevice(t.Context(), "s", AllocateRequest{}); !errors.Is(err, errBadAnswer) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestErrorCodesAreWords(t *testing.T) {
+	word := regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
+	for number, name := range rpcCodeNames() {
+		if !word.MatchString(name) {
+			t.Errorf("%d is %q", number, name)
+		}
+	}
+	for _, status := range []int{400, 418, 502, 504, 599} {
+		if name := statusCodeName(status); !word.MatchString(name) {
+			t.Errorf("HTTP %d is %q", status, name)
+		}
+	}
+
+	unknown := (&rpcError{Code: -32099, Message: "Server error", Data: "odd"}).asError()
+	if unknown.Code != "unknown_error" || unknown.Message != "odd (server code -32099)" {
+		t.Errorf("unknown = %+v", unknown)
 	}
 }

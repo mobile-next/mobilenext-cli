@@ -17,6 +17,7 @@ const sandboxEnv = "MOBILENEXT_SANDBOX"
 var (
 	errNoSandbox       = errors.New("you have no sandbox")
 	errNotYourSandbox  = errors.New("not a running sandbox of this organization")
+	errNoSession       = errors.New("this sandbox belongs to a chat, not to a session; release it from the chat")
 	errSandboxStarting = errors.New("the sandbox is still starting")
 )
 
@@ -208,6 +209,9 @@ JSON: {"id","released"}`,
 			sandbox, err := findSandbox(cmd.Context(), client, env.sandboxID(args))
 			if err != nil {
 				return err
+			}
+			if sandbox.SessionID == "" {
+				return errNoSession
 			}
 			if err := client.ReleaseSandbox(cmd.Context(), sandbox.SessionID, sandbox.ID); err != nil {
 				return err

@@ -30,8 +30,8 @@ func newDeviceAppListCmd(env *runtimeEnv) *cobra.Command {
 		Short: "List the apps on the device",
 		Long: `List the apps on the device.
 
-JSON: {"object":"list","data":[{"packageName","appName","version","versionCode"}]}`,
-		Example: `  mobilenext device app list --jq '.data[].packageName'`,
+JSON: {"object":"list","data":[{"bundleId","name","version","buildNumber"}]}`,
+		Example: `  mobilenext device app list --jq '.data[].bundleId'`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			control, err := env.control(cmd.Context())
@@ -55,7 +55,7 @@ func newDeviceAppForegroundCmd(env *runtimeEnv) *cobra.Command {
 		Short: "Show the app in front",
 		Long: `Show the app in front.
 
-JSON: {"packageName","appName","version","activity"}`,
+JSON: {"bundleId","name","version","buildNumber","activity"}`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			control, err := env.control(cmd.Context())
