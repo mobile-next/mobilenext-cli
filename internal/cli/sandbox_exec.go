@@ -249,7 +249,11 @@ func (j *job) run(ctx context.Context, script string, timeout time.Duration) (in
 		running = limited
 	}
 
-	exitCode, err := j.follow(running, ctx, script)
+	exitCode, err := j.follow(running, ctx, j.startScript(script))
+	// A command can end just as its time is up, while a call waits for output.
+	if err != nil && running.Err() != nil && ctx.Err() == nil && !j.finished && j.ended(ctx) {
+		exitCode, err = j.follow(ctx, ctx, "")
+	}
 	if err == nil {
 		j.cleanUp(ctx)
 		return exitCode, nil
@@ -290,10 +294,10 @@ func (j *job) settle(ctx, running context.Context, timeout time.Duration, err er
 	}
 }
 
-// follow starts the command and passes on its output until it ends. running limits the
-// command, and parent only the reading of what is left once it ended.
-func (j *job) follow(running, parent context.Context, script string) (int, error) {
-	ctx, start := running, j.startScript(script)
+// follow starts the command with start, if not empty, and passes on its output until it ends.
+// running limits the command, and parent only the reading of what is left once it ended.
+func (j *job) follow(running, parent context.Context, start string) (int, error) {
+	ctx := running
 	for failed := 0; ; {
 		state, err := j.look(ctx, start)
 		if err != nil {
@@ -507,6 +511,14 @@ rm -rf -- "$d"/*
 reply stopped
 `, 1)
 	return err == nil
+}
+
+// ended reports whether the command has an exit code, and so ended on its own.
+func (j *job) ended(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+	defer cancel()
+	reply, err := runScript(ctx, j.shell, `[ -f `+shellQuote(j.dir()+"/exit")+` ] && reply yes || reply no`+"\n", 1)
+	return err == nil && reply[0] == "yes"
 }
 
 // cleanUp removes the files of a command whose output has all been read: they hold its

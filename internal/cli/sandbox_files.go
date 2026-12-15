@@ -285,11 +285,12 @@ reply "$s" "$(shasum -a 256 < "$f" | cut -d' ' -f1)"
 		if !isLocalName(name) {
 			return usagef("%q cannot be a file name here; give the local path in full", name)
 		}
-		flags.output = filepath.Join(flags.output, name)
-		// A file named - in the current directory is not stdout.
-		if flags.output == stdoutPath {
-			flags.output = "." + string(filepath.Separator) + name
+		// Not filepath.Join: it would take dir/link/.. for dir, where the system takes the
+		// parent of where the link leads. The result is never -, which would be stdout.
+		if !os.IsPathSeparator(flags.output[len(flags.output)-1]) {
+			flags.output += string(filepath.Separator)
 		}
+		flags.output += name
 	}
 	env.progress("Copying " + formatSize(size) + "...")
 	return flags.save(env, &download{

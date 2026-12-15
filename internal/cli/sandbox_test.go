@@ -1000,3 +1000,35 @@ func expectNoJobFiles(t *testing.T, root string) {
 		}
 	}
 }
+
+func TestExecKeepsACommandThatEndedJustInTime(t *testing.T) {
+	_, user := newSandboxMac(t)
+	// It ends while the call that waits for output sleeps, before the call is due back.
+	got := user.run("sandbox", "exec", "--timeout", "200ms", "sleep 0.1; echo done")
+	got.expectExit(t, exitOK)
+	if got.stdout != "done\n" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+}
+
+func TestPullIntoAFolderThroughALink(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(filepath.Join(mac.home, "build.log"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	if err := os.Mkdir(filepath.Join(other, "build"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "build"), "link"); err != nil {
+		t.Fatal(err)
+	}
+	user.run("sandbox", "pull", "build.log", "link/..").expectExit(t, exitOK)
+	if saved, err := os.ReadFile(filepath.Join(other, "build.log")); err != nil || string(saved) != "data" {
+		t.Fatalf("saved %q, %v", saved, err)
+	}
+	if _, err := os.Stat("build.log"); err == nil {
+		t.Fatal("saved beside the link")
+	}
+}
