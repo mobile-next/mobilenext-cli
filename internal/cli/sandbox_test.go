@@ -808,9 +808,16 @@ func (s stuckAfter) Write(data []byte) (int, error) {
 }
 
 func TestExecStopsTheCommandBeforeWritingToAStuckStderr(t *testing.T) {
+	for _, interactive := range []bool{false, true} {
+		t.Run(fmt.Sprint("interactive=", interactive), func(t *testing.T) { stopWithStuckStderr(t, interactive) })
+	}
+}
+
+func stopWithStuckStderr(t *testing.T, interactive bool) {
+	t.Helper()
 	mac, user := newSandboxMac(t)
 	errOut := stuckAfter{release: make(chan struct{}), mu: &sync.Mutex{}, text: &bytes.Buffer{}}
-	user.errOut = errOut
+	user.errOut, user.interactive = errOut, interactive
 	done := make(chan result, 1)
 	go func() { done <- user.run("sandbox", "exec", "--timeout", "1s", "printf progress >&2; "+heartbeat) }()
 	// The stop comes first, so the heartbeat ends while stderr is still stuck.
@@ -865,5 +872,39 @@ func TestExecRemovesTheFilesOfAnEndedCommandWhoseOutputCannotBeWritten(t *testin
 	user.run("sandbox", "exec", "--env", "SECRET=1", "sleep 0.1; seq 1 120000").expectExit(t, exitFailure)
 	if left, _ := os.ReadDir(root); len(left) != 0 {
 		t.Fatalf("left behind: %v", left)
+	}
+}
+
+func TestExecRunsTheCommandOnlyOnceItCanBeStopped(t *testing.T) {
+	_, user := newSandboxMac(t)
+	got := user.run("sandbox", "exec", `[ -f "$d/pid" ] && echo the pid is known`)
+	got.expectExit(t, exitOK)
+	if got.stdout != "the pid is known\n" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+}
+
+func TestPullOfAFileNamedLikeStdout(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(filepath.Join(mac.home, "-"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Into a folder, it is a file.
+	if got := user.run("sandbox", "pull", "-", "."); got.exit != exitOK || got.stdout == "data" {
+		t.Fatalf("exit = %d, stdout = %q", got.exit, got.stdout)
+	}
+	if saved, err := os.ReadFile("-"); err != nil || string(saved) != "data" {
+		t.Fatalf("saved %q, %v", saved, err)
+	}
+	// An explicit - is stdout, even with a folder of that name here.
+	if err := os.Remove("-"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("-", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := user.run("sandbox", "pull", "./-", "-"); got.stdout != "data" {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", got.exit, got.stdout, got.stderr)
 	}
 }

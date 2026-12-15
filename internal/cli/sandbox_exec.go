@@ -38,6 +38,8 @@ const (
 	// stopTimeout bounds stopping the command after Ctrl-C. Some Macs take one call at a time,
 	// so the stop can have to wait for a call that is itself waiting for output.
 	stopTimeout = 30 * time.Second
+	// progressWait is the most a line for a person may hold up stopping a command.
+	progressWait = 200 * time.Millisecond
 
 	// defaultJobRoot is the directory in the sandbox where commands keep their files.
 	defaultJobRoot = "/tmp"
@@ -383,8 +385,8 @@ func write(ctx context.Context, w io.Writer, data []byte) error {
 func (j *job) dir() string { return j.env.jobFolder() + "/mobilenext-exec-" + j.id }
 
 // startScript starts the command, unless an earlier call with the same id did. The pid file is
-// written last, so a job without one never started: a full disk or an unwritable /tmp leaves
-// a folder, or nothing, and look reports that.
+// written last, and the command waits for it, so a job without one never ran: a full disk or
+// an unwritable /tmp leaves a folder, or nothing, and look reports that.
 //
 // The command gets a process group of its own (set -m), so that all of it can be stopped. It
 // is read with "." in a subshell, so it has the PATH that the server sets up for the call, and
@@ -395,7 +397,9 @@ func (j *job) startScript(script string) string {
 	return `if mkdir -m 700 "$d" 2>/dev/null; then
 if printf %s '` + encoded + `' | ` + decodeBase64 + ` > "$d/cmd" && ` + written + ` && : > "$d/out" && : > "$d/err"; then
 set -m
-( set +m; trap '' HUP; ( . "$d/cmd" ); echo $? > "$d/exit.new" && mv "$d/exit.new" "$d/exit" ) > "$d/out" 2> "$d/err" < /dev/null &
+( set +m; trap '' HUP; i=0
+until [ -f "$d/pid" ]; do i=$((i+1)); [ $i -le 500 ] || exit 1; sleep 0.01; done
+( . "$d/cmd" ); echo $? > "$d/exit.new" && mv "$d/exit.new" "$d/exit" ) > "$d/out" 2> "$d/err" < /dev/null &
 p=$!
 set +m
 { echo $p > "$d/pid.new" && mv "$d/pid.new" "$d/pid"; } 2>/dev/null || kill -KILL -- -$p 2>/dev/null
@@ -462,7 +466,12 @@ func (j *job) stop(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()
 
-	j.env.progress("Stopping the command...")
+	// A terminal can be stuck too, as with Ctrl-S: the stop does not wait for it.
+	if j.env.ErrTerminal {
+		wait, cancel := context.WithTimeout(ctx, progressWait)
+		_ = write(wait, j.env.Err, []byte("Stopping the command...\n"))
+		cancel()
+	}
 	_, err := runScript(ctx, j.shell, `d=`+shellQuote(j.dir())+`
 p=$(cat "$d/pid") || exit 1
 kill -INT -- -$p 2>/dev/null

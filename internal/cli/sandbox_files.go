@@ -279,12 +279,17 @@ reply "$s" "$(shasum -a 256 < "$f" | cut -d' ' -f1)"
 	}
 
 	name := path.Base(from)
-	if info, err := os.Stat(flags.output); err == nil && info.IsDir() {
+	// An explicit - is stdout, even beside a folder of that name.
+	if info, err := os.Stat(flags.output); flags.output != stdoutPath && err == nil && info.IsDir() {
 		// On Windows a \ in the name would lead out of the folder.
 		if !isLocalName(name) {
 			return usagef("%q cannot be a file name here; give the local path in full", name)
 		}
 		flags.output = filepath.Join(flags.output, name)
+		// A file named - in the current directory is not stdout.
+		if flags.output == stdoutPath {
+			flags.output = "." + string(filepath.Separator) + name
+		}
 	}
 	env.progress("Copying " + formatSize(size) + "...")
 	return flags.save(env, &download{
