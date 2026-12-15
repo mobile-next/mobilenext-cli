@@ -157,17 +157,23 @@ func describeLogin(ctx context.Context, env *runtimeEnv, base *url.URL, token st
 func newAuthLogoutCmd(env *runtimeEnv) *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
-		Short: "Forget the stored login",
-		Long: `Forget the stored login.
+		Short: "End the stored login",
+		Long: `End the stored login.
 
-This deletes the token from this machine only. A copy made elsewhere keeps working: an
-API key until you delete it in the web console, and a login until it expires.`,
+This revokes the token on the server, so no copy of it works any more, and deletes it from
+this machine. If the server cannot be reached, the token is still deleted here, with a
+warning: a copy then works until it expires.
+
+An API key is only deleted from this machine. It works until you delete it in the web
+console. A token in MOBILENEXT_TOKEN is left alone.
+
+JSON: {"host","loggedOut","revoked"}. "revoked" is false when a token may still work.`,
 		Args: exactArgs(),
-		RunE: func(_ *cobra.Command, _ []string) error { return runLogout(env) },
+		RunE: func(cmd *cobra.Command, _ []string) error { return runLogout(cmd.Context(), env) },
 	}
 }
 
-func runLogout(env *runtimeEnv) error {
+func runLogout(ctx context.Context, env *runtimeEnv) error {
 	base, err := env.baseURL()
 	if err != nil {
 		return err
@@ -175,6 +181,12 @@ func runLogout(env *runtimeEnv) error {
 	store, err := auth.NewStore(env.Getenv)
 	if err != nil {
 		return fmt.Errorf("open credentials: %w", err)
+	}
+
+	// Revoked first: once it is deleted here, there is no token left to revoke.
+	revoked := revokeLogins(ctx, env, base, store.Tokens(base.Host))
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("log out: %w", err)
 	}
 	err = store.Delete(base.Host)
 	unchecked := errors.Is(err, auth.ErrKeyringUnchecked)
@@ -194,7 +206,30 @@ func runLogout(env *runtimeEnv) error {
 	if !loggedOut {
 		message = "There was no login for " + base.Host + "."
 	}
-	return env.print(map[string]any{"host": base.Host, "loggedOut": loggedOut}, [][]string{{message}})
+	return env.print(map[string]any{"host": base.Host, "loggedOut": loggedOut, "revoked": revoked}, [][]string{{message}})
+}
+
+// revokeLogins ends the logins on the server, and reports whether there were any and all of
+// them ended. A failure is only a warning, so a person can always log out of a machine.
+func revokeLogins(ctx context.Context, env *runtimeEnv, base *url.URL, tokens []string) bool {
+	flow := &auth.Flow{Base: base, UserAgent: env.userAgent()}
+	revoked := len(tokens) > 0
+	for _, token := range tokens {
+		err := flow.Revoke(ctx, token)
+		if err == nil {
+			continue
+		}
+		revoked = false
+		switch {
+		case ctx.Err() != nil:
+			return false
+		case errors.Is(err, auth.ErrAPIKey):
+			env.notify("Warning: this login was an API key. It works until you delete it in the web console.")
+		default:
+			env.notify(fmt.Sprintf("Warning: the login was not revoked, so a copy of its token works until it expires: %v", err))
+		}
+	}
+	return revoked
 }
 
 func newAuthStatusCmd(env *runtimeEnv) *cobra.Command {

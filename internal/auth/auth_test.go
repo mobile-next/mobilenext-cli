@@ -305,3 +305,20 @@ func TestATokenTheKeyringDroppedIsNotALogin(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestTokensFindsTheOneAnOlderLoginLeftInTheKeyring(t *testing.T) {
+	store := newTestStore(t)
+	must(t, store.SaveToFile("host", wantToken))
+	must(t, keyring.Set(keyringService, "host", "mob_older"))
+	if got := strings.Join(store.Tokens("host"), " "); got != wantToken+" mob_older" {
+		t.Fatalf("tokens = %q", got)
+	}
+
+	must(t, keyring.Set(keyringService, "host", wantToken))
+	if got := store.Tokens("host"); len(got) != 1 {
+		t.Fatalf("the same token is listed twice: %d", len(got))
+	}
+	if got := store.Tokens("other"); len(got) != 0 {
+		t.Fatalf("another host has %d tokens", len(got))
+	}
+}
