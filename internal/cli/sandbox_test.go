@@ -43,6 +43,8 @@ type sandboxMac struct {
 	home string
 	// dropAnswers loses the answer of this many calls after the command has run.
 	dropAnswers atomic.Int32
+	// holdAnswer keeps back the answer of the next call until the CLI stops waiting for it.
+	holdAnswer atomic.Bool
 	// refuse answers every call with an error, as the server does for a sandbox it lost.
 	refuse atomic.Bool
 	// refuseWith, when set, is the JSON-RPC code of every answer.
@@ -91,6 +93,10 @@ func (m *sandboxMac) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		result = m.bash(call.Params.Command, serverOutputLimit)
+	}
+	if m.holdAnswer.CompareAndSwap(true, false) {
+		<-r.Context().Done()
+		return
 	}
 	if m.dropAnswers.Add(-1) >= 0 {
 		w.WriteHeader(http.StatusBadGateway)
@@ -1095,9 +1101,10 @@ func expectNoJobFiles(t *testing.T, root string) {
 }
 
 func TestExecKeepsACommandThatEndedJustInTime(t *testing.T) {
-	_, user := newSandboxMac(t)
-	// It ends while the call that waits for output sleeps, before the call is due back.
-	got := user.run("sandbox", "exec", "--timeout", "200ms", "sleep 0.1; echo done")
+	mac, user := newSandboxMac(t)
+	// It ends well in time, but the call that waits for output is not back before the timeout.
+	mac.holdAnswer.Store(true)
+	got := user.run("sandbox", "exec", "--timeout", "2s", "echo done")
 	got.expectExit(t, exitOK)
 	if got.stdout != "done\n" {
 		t.Fatalf("stdout = %q", got.stdout)

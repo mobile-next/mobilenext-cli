@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -187,6 +188,19 @@ func (s *Store) SaveToFile(host, token string) error {
 		return nil
 	}
 	return s.write(host, record{Token: token})
+}
+
+// Tokens returns every token stored for host: a login to a file can leave an older one in a
+// keyring that was locked. What cannot be read is left out, and is for Delete to report.
+func (s *Store) Tokens(host string) []string {
+	tokens := []string{}
+	if saved, err := s.read(host); err == nil && saved.Token != "" {
+		tokens = append(tokens, saved.Token)
+	}
+	if token, err := keyringGet(host); err == nil && token != "" && !slices.Contains(tokens, token) {
+		tokens = append(tokens, token)
+	}
+	return tokens
 }
 
 // Delete removes the stored token for host, or returns ErrNotLoggedIn when there is none. It

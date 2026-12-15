@@ -469,3 +469,84 @@ func TestLoginStatusAndLogout(t *testing.T) {
 		user.run("auth", "logout").expectExit(t, exitOK)
 	}
 }
+
+// logoutFrom logs in with goodToken against a server that gives answer to a revocation, then
+// logs out.
+func logoutFrom(t *testing.T, answer http.HandlerFunc) (*fakeAPI, terminal, result) {
+	t.Helper()
+	keyring.MockInit()
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/me":           respond(http.StatusOK, `{"id":"u1","email":"dev@example.com","organization":"o2"}`),
+		"POST /login/oauth/revoke": answer,
+	})
+	user := terminal{
+		env:   map[string]string{"MOBILENEXT_API_URL": fake.URL, "XDG_CONFIG_HOME": t.TempDir()},
+		stdin: goodToken,
+	}
+	user.run("auth", "login", "--with-token").expectExit(t, exitOK)
+	return fake, user, user.run("auth", "logout")
+}
+
+func (f *fakeAPI) revocations() []string {
+	bodies := []string{}
+	for _, request := range f.requests {
+		if request.route == "POST /login/oauth/revoke" {
+			bodies = append(bodies, request.body)
+		}
+	}
+	return bodies
+}
+
+func TestLogoutRevokesTheLogin(t *testing.T) {
+	fake, user, got := logoutFrom(t, respond(http.StatusOK, ""))
+	got.expectExit(t, exitOK)
+	expectContains(t, got.stdout, `"revoked":true`)
+	if got.stderr != "" {
+		t.Errorf("stderr = %q", got.stderr)
+	}
+
+	// Nothing is stored now, and a token in the environment is not the CLI's to revoke.
+	user.env["MOBILENEXT_TOKEN"] = "mob_from_ci"
+	again := user.run("auth", "logout")
+	expectContains(t, again.stdout, `"loggedOut":false`)
+	expectContains(t, again.stdout, `"revoked":false`)
+	if sent := strings.Join(fake.revocations(), " "); sent != "token="+goodToken {
+		t.Fatalf("revoked %q", sent)
+	}
+}
+
+func TestLogoutDeletesATokenItCannotRevoke(t *testing.T) {
+	for name, tt := range map[string]struct {
+		answer  http.HandlerFunc
+		warning string
+	}{
+		"API key":      {respond(http.StatusBadRequest, `{"error":"unsupported_token_type"}`), "was an API key"},
+		"server error": {respond(http.StatusInternalServerError, `{"error":"server_error"}`), "was not revoked"},
+		"redirect":     {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/", http.StatusFound) }, "was not revoked"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, user, got := logoutFrom(t, tt.answer)
+			got.expectExit(t, exitOK)
+			expectContains(t, got.stderr, tt.warning)
+			expectContains(t, got.stdout, `"loggedOut":true`)
+			expectContains(t, got.stdout, `"revoked":false`)
+			if strings.Contains(got.stderr, goodToken) {
+				t.Errorf("the token is in the output: %s", got.stderr)
+			}
+			user.run("auth", "token").expectExit(t, exitAuth)
+		})
+	}
+}
+
+func TestAnInterruptedLogoutKeepsTheLogin(t *testing.T) {
+	fake, user, _ := logoutFrom(t, respond(http.StatusOK, ""))
+	user.run("auth", "login", "--with-token").expectExit(t, exitOK)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	fake.onRequest = func(string) { cancel() }
+	if got := user.runContext(ctx, "auth", "logout"); got.exit == exitOK {
+		t.Fatalf("exit = %d, stdout = %s", got.exit, got.stdout)
+	}
+	fake.onRequest = nil
+	user.run("auth", "token").expectExit(t, exitOK)
+}
