@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -115,7 +118,8 @@ func (f *execFlags) script(args []string) (string, error) {
 		if !found || !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(key) {
 			return "", usagef("--env %q must be KEY=VALUE", variable)
 		}
-		script.WriteString("export " + key + "=" + shellQuote(value) + "\n")
+		// A variable can be read-only, such as UID.
+		script.WriteString("export " + key + "=" + shellQuote(value) + " || exit 1\n")
 	}
 	if f.dir != "" {
 		script.WriteString("cd -- " + remotePath(f.dir) + " || exit 1\n")
@@ -176,6 +180,12 @@ func runExec(ctx context.Context, env *runtimeEnv, flags *execFlags, args []stri
 	if err != nil {
 		return err
 	}
+
+	// A reader that went away, as head does, makes writing fail instead of ending the CLI on
+	// the spot, so that the command is stopped too.
+	broken := make(chan os.Signal, 1)
+	signal.Notify(broken, syscall.SIGPIPE)
+	defer signal.Stop(broken)
 
 	// The command's own output is passed on untouched, colors included.
 	job := &job{env: env, shell: shell, id: rand.Text(), stdout: env.rawOut, stderr: env.rawErr}
@@ -285,7 +295,7 @@ func (j *job) follow(running, parent context.Context, script string) (int, error
 		}
 		failed, start = 0, ""
 
-		if err := j.pass(state); err != nil {
+		if err := j.pass(ctx, state); err != nil {
 			return 0, err
 		}
 		if state.exit != "" {
@@ -328,19 +338,38 @@ func (j *job) explain(ctx context.Context, start string, err error) error {
 	}
 }
 
-func (j *job) pass(state *jobState) error {
+func (j *job) pass(ctx context.Context, state *jobState) error {
 	j.outRead += int64(len(state.out))
 	j.errRead += int64(len(state.err))
-	if _, err := j.stdout.Write(state.out); err != nil {
-		return fmt.Errorf("%w: %w", errWriteOutput, err)
+	if err := write(ctx, j.stdout, state.out); err != nil {
+		return err
 	}
 	if len(state.err) > 0 {
 		j.errMidLine = state.err[len(state.err)-1] != '\n'
 	}
-	if _, err := j.stderr.Write(state.err); err != nil {
-		return fmt.Errorf("%w: %w", errWriteOutput, err)
+	return write(ctx, j.stderr, state.err)
+}
+
+// write gives up on a reader that does not read when ctx ends, so that a timeout or Ctrl-C
+// can still stop the command. The write itself is left behind.
+func write(ctx context.Context, w io.Writer, data []byte) error {
+	if len(data) == 0 {
+		return nil
 	}
-	return nil
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.Write(data)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("%w: %w", errWriteOutput, err)
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err() //nolint:wrapcheck // As any other wait for ctx.
+	}
 }
 
 func (j *job) dir() string { return j.env.jobFolder() + "/mobilenext-exec-" + j.id }

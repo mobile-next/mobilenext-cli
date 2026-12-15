@@ -587,12 +587,12 @@ func TestOnlyAPlainNameIsAFileNameHere(t *testing.T) {
 	}
 }
 
-// onCall runs then on the nth call to the sandbox.
-func (m *sandboxMac) onCall(n int, then func()) {
+// onSecondCall runs then on the second call to the sandbox, the first after a command started.
+func (m *sandboxMac) onSecondCall(then func()) {
 	calls := 0
 	m.onRequest = func(route string) {
 		if route == "POST /rpc" {
-			if calls++; calls == n {
+			if calls++; calls == 2 {
 				then()
 			}
 		}
@@ -602,7 +602,7 @@ func (m *sandboxMac) onCall(n int, then func()) {
 func TestExecThatLosesTheSandboxSaysTheCommandMayRunOn(t *testing.T) {
 	mac, user := newSandboxMac(t)
 	user.jobRoot = t.TempDir()
-	mac.onCall(2, func() { mac.refuse.Store(true) })
+	mac.onSecondCall(func() { mac.refuse.Store(true) })
 	got := user.run("sandbox", "exec", "--json", "echo started; sleep 2")
 	got.expectExit(t, exitFailure)
 	expectContains(t, got.stderr, `"code":"sandbox_lost"`)
@@ -613,7 +613,7 @@ func TestExecThatCannotConfirmTheStopSaysSo(t *testing.T) {
 	mac, user := newSandboxMac(t)
 	user.jobRoot = t.TempDir()
 	// The first call waits for output until the timeout; the second is the stop.
-	mac.onCall(2, func() { mac.refuse.Store(true) })
+	mac.onSecondCall(func() { mac.refuse.Store(true) })
 	got := user.run("sandbox", "exec", "--timeout", "1s", "sleep 3")
 	got.expectExit(t, exitTimeout)
 	expectContains(t, got.stderr, "may still be running")
@@ -669,7 +669,7 @@ func TestExecErrorsStartOnALineOfTheirOwn(t *testing.T) {
 
 func TestExecReadsAllTheOutputOfACommandThatEndedInTime(t *testing.T) {
 	mac, user := newSandboxMac(t)
-	mac.onCall(2, func() { time.Sleep(1500 * time.Millisecond) })
+	mac.onSecondCall(func() { time.Sleep(1500 * time.Millisecond) })
 	// The first call finds the command ended, as the pause makes its first look see nothing,
 	// and the rest of the output comes after the timeout.
 	got := user.run("sandbox", "exec", "--timeout", "1s", "sleep 0.1; seq 1 120000")
@@ -687,4 +687,89 @@ func TestExecWhoseStartAnswersAreAllLostSaysItMayRun(t *testing.T) {
 	got.expectExit(t, exitFailure)
 	expectContains(t, got.stderr, `"code":"sandbox_lost"`)
 	expectContains(t, got.stderr, "may still be running")
+}
+
+// chattyHeartbeat writes output as it beats, after the first beat.
+const chattyHeartbeat = `bash -c 'while true; do touch beat; echo x; sleep 0.05; done'`
+
+func TestExecIntoAPipeThatWasClosedStopsTheCommand(t *testing.T) {
+	if os.Getenv("MOBILENEXT_TEST_CLOSED_PIPE") != "" {
+		// The child: stdout is a pipe nobody reads, as with `| head` once head is done.
+		os.Exit(Run(context.Background(), SystemStreams(), "test", []string{"sandbox", "exec", chattyHeartbeat}))
+	}
+	mac, user := newSandboxMac(t)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = reader.Close()
+	child := exec.Command(os.Args[0], "-test.run=^TestExecIntoAPipeThatWasClosedStopsTheCommand$")
+	child.Env = append(os.Environ(), "MOBILENEXT_TEST_CLOSED_PIPE=1",
+		"MOBILENEXT_API_URL="+user.env["MOBILENEXT_API_URL"], "MOBILENEXT_TOKEN="+goodToken)
+	var stderr bytes.Buffer
+	child.Stdout, child.Stderr = writer, &stderr
+	_ = child.Run()
+	_ = writer.Close()
+	if code := child.ProcessState.ExitCode(); code != exitFailure {
+		t.Fatalf("exit = %d (%s), stderr: %s", code, child.ProcessState, stderr.String())
+	}
+	expectStopped(t, mac.home)
+}
+
+// stuck is a reader that keeps the pipe open and never reads.
+type stuck struct{ release chan struct{} }
+
+func (s stuck) Write(data []byte) (int, error) {
+	<-s.release
+	return len(data), nil
+}
+
+func TestExecStopsTheCommandWhileItsReaderIsStuck(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	out := stuck{release: make(chan struct{})}
+	t.Cleanup(func() { close(out.release) })
+	user.out = out
+	done := make(chan result, 1)
+	go func() { done <- user.run("sandbox", "exec", "--timeout", "1s", chattyHeartbeat) }()
+	select {
+	case got := <-done:
+		got.expectExit(t, exitTimeout)
+	case <-time.After(30 * time.Second):
+		t.Fatal("a stuck reader keeps the command running")
+	}
+	expectStopped(t, mac.home)
+}
+
+func TestExecWithAVariableThatCannotBeSet(t *testing.T) {
+	_, user := newSandboxMac(t)
+	got := user.run("sandbox", "exec", "--env", "UID=123", "echo ran")
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, "readonly")
+	if got.stdout != "" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+}
+
+func TestPullTakesNoMoreThanTheSizeItLookedAt(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	source := filepath.Join(mac.home, "build.log")
+	if err := os.WriteFile(source, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// After the size and the checksum were taken, and before the bytes are.
+	mac.onSecondCall(func() {
+		file, err := os.OpenFile(source, os.O_APPEND|os.O_WRONLY, 0)
+		if err == nil {
+			_, err = file.WriteString(" and more")
+			_ = file.Close()
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	got := user.run("sandbox", "pull", "build.log", "-")
+	got.expectExit(t, exitOK)
+	if got.stdout != "first" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
 }

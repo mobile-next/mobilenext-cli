@@ -301,10 +301,12 @@ func fetchParts(
 ) error {
 	got, hash := int64(0), sha256.New()
 	for got < size {
+		// Never more than the size looked at, for a file that grows meanwhile.
 		var part []byte
+		want := min(downloadChunk, size-got)
 		err := repeat(ctx, env, func() error {
 			reply, err := runScript(ctx, shell, fmt.Sprintf(
-				`reply "$(tail -c +%d < %s | head -c %d | base64 | tr -d '\n')"`+"\n", got+1, source, downloadChunk), 1)
+				`reply "$(tail -c +%d < %s | head -c %d | base64 | tr -d '\n')"`+"\n", got+1, source, want), 1)
 			if err != nil {
 				return err
 			}
@@ -317,7 +319,7 @@ func fetchParts(
 		if err != nil {
 			return fmt.Errorf("copy out of the sandbox: %w", err)
 		}
-		if len(part) == 0 {
+		if len(part) == 0 || int64(len(part)) > want {
 			return errCopyChanged
 		}
 		if _, err := io.MultiWriter(w, hash).Write(part); err != nil {
