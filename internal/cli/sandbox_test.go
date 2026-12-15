@@ -409,7 +409,7 @@ func TestAllocateASandboxWaitsInLineAndUntilItIsReady(t *testing.T) {
 	fake, user := sandboxAllocateAPI(t, []http.HandlerFunc{
 		respond(http.StatusAccepted, queuedAnswer), respond(http.StatusCreated, sandboxJSON(sandboxID, "provisioning")),
 	}, "provisioning", "ready")
-	got := user.run("sandbox", "allocate", "--jq", ".id, .status, .sessionId")
+	got := user.run("sandbox", "allocate", "--jq", ".id, .status, .session")
 	got.expectExit(t, exitOK)
 	if want := sandboxID + "\nready\n" + sessionID + "\n"; got.stdout != want {
 		t.Fatalf("stdout = %q, want %q", got.stdout, want)
@@ -444,19 +444,25 @@ func TestAllocateASandboxGivesItBackWhenItGivesUp(t *testing.T) {
 }
 
 func TestARefusedSandboxLooksForNothing(t *testing.T) {
-	for code, tt := range map[string]struct{ status, exit int }{
-		"sandboxes_not_available": {http.StatusBadRequest, exitFailure},
-		"plan_required":           {http.StatusForbidden, exitLimit},
-		"sandbox_limit_reached":   {http.StatusTooManyRequests, exitLimit},
-		"no_sandbox_available":    {http.StatusServiceUnavailable, exitConflict},
+	for name, tt := range map[string]struct {
+		code         string
+		status, exit int
+		hint         string
+	}{
+		"not available, as 400": {"sandboxes_not_available", http.StatusBadRequest, exitFailure, "not open to every account"},
+		"not available, as 403": {"sandboxes_not_available", http.StatusForbidden, exitFailure, "not open to every account"},
+		"plan required":         {"plan_required", http.StatusForbidden, exitLimit, "billing balance"},
+		"limit reached":         {"sandbox_limit_reached", http.StatusTooManyRequests, exitLimit, "sandbox list"},
+		"none free":             {"no_sandbox_available", http.StatusServiceUnavailable, exitConflict, "--no-wait"},
 	} {
-		refusal := respond(tt.status, `{"error":{"code":"`+code+`","message":"no"}}`)
+		refusal := respond(tt.status, `{"error":{"code":"`+tt.code+`","message":"no"}}`)
 		fake, user := sandboxAllocateAPI(t, []http.HandlerFunc{refusal}, "ready")
 		got := user.run("sandbox", "allocate", "--no-wait")
 		got.expectExit(t, tt.exit)
-		expectContains(t, got.stderr, `"hint":`)
+		expectContains(t, got.stderr, `"code":"`+tt.code+`"`)
+		expectContains(t, got.stderr, tt.hint)
 		if len(fake.requests) != 2 {
-			t.Errorf("%s: requests: %s", code, fake.routes())
+			t.Errorf("%s: requests: %s", name, fake.routes())
 		}
 	}
 }
@@ -779,16 +785,103 @@ func TestPullTakesNoMoreThanTheSizeItLookedAt(t *testing.T) {
 	}
 }
 
-func TestASandboxWithoutASessionIsNotReleasedFromHere(t *testing.T) {
-	fake := newFakeAPI(t, map[string]http.HandlerFunc{
-		"GET /api/v1/sandboxes": sandboxList(strings.Replace(sandboxJSON(sandboxID, "ready"), sessionID, "", 1)),
-	})
-	got := loggedIn(fake).run("sandbox", "release", sandboxID)
-	got.expectExit(t, exitFailure)
-	expectContains(t, got.stderr, "belongs to a chat")
-	if len(fake.requests) != 1 {
-		t.Fatalf("requests: %s", fake.routes())
+// The same sandbox from a server before and after the change of names. %s is the session.
+const (
+	oldShape = `{"id":"` + sandboxID + `","object":"sandbox","status":"ready","os":"macos","image":"macos-26",` +
+		`"sessionId":%s,"allocatedBy":"dev@example.com","allocatedAt":"2026-12-01T10:00:00Z"}`
+	newShape = `{"id":"` + sandboxID + `","object":"sandbox","status":"ready","os":"macos","image":"macos-26",` +
+		`"machine":{"arch":"arm64","cpuCores":4,"memoryMb":8192,"diskMb":102400},"session":%s,` +
+		`"user":"user-1","userName":"Dev","userEmail":"dev@example.com",` +
+		`"createdAt":"2026-12-01T10:00:00Z","readyAt":"2026-12-01T10:00:05Z","releasedAt":null}`
+)
+
+func TestASandboxHasTheNewNamesFromEitherServer(t *testing.T) {
+	const (
+		quoted = `"` + sessionID + `"`
+		start  = `{"id":"` + sandboxID + `","status":"ready","os":"macos","image":"macos-26","session":`
+		end    = `"userEmail":"dev@example.com","createdAt":"2026-12-01T10:00:00Z"}`
+		oldEnd = `,"user":null,` + end
+		newEnd = `,"user":"user-1","userName":"Dev",` + end
+	)
+	for name, tt := range map[string]struct{ shape, session, want string }{
+		"old":                {oldShape, quoted, start + quoted + oldEnd},
+		"old, empty session": {oldShape, `""`, start + "null" + oldEnd},
+		"old, null session":  {oldShape, "null", start + "null" + oldEnd},
+		"new":                {newShape, quoted, start + quoted + newEnd},
+		"new, empty session": {newShape, `""`, start + "null" + newEnd},
+		"new, null session":  {newShape, "null", start + "null" + newEnd},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeAPI(t, map[string]http.HandlerFunc{
+				"GET /api/v1/sandboxes":             sandboxList(fmt.Sprintf(tt.shape, tt.session)),
+				"POST " + sandboxRoute + "/release": respond(http.StatusAccepted, ""),
+			})
+			user := loggedIn(fake)
+			if got := user.run("sandbox", "list"); got.stdout != `{"object":"list","data":[`+tt.want+"]}\n" {
+				t.Errorf("list: %s", got.stdout)
+			}
+			if got := user.run("sandbox", "get", sandboxID); got.stdout != tt.want+"\n" {
+				t.Errorf("get: %s", got.stdout)
+			}
+
+			released := user.run("sandbox", "release", sandboxID)
+			if tt.session == quoted {
+				released.expectExit(t, exitOK)
+			} else {
+				released.expectExit(t, exitFailure)
+				expectContains(t, released.stderr, "belongs to a chat")
+				if strings.Contains(fake.routes(), "/release") {
+					t.Errorf("requests: %s", fake.routes())
+				}
+			}
+
+			user.interactive = true
+			for _, command := range []string{"list", "get"} {
+				expectContains(t, user.run("sandbox", command).stdout, "dev@example.com")
+			}
+		})
 	}
+}
+
+func TestAnAllocatedSandboxHasTheNewNamesFromEitherServer(t *testing.T) {
+	const route = `{"id":"` + sandboxID + `","object":"sandbox","status":"ready","os":"macos","image":"macos-26",`
+	for name, tt := range map[string]struct{ answer, user string }{
+		"old": {route + `"createdAt":"2026-12-01T10:00:00Z"}`, "null"},
+		"new": {route + `"session":"` + sessionID + `","user":"user-1","createdAt":"2026-12-01T10:00:00Z"}`, `"user-1"`},
+	} {
+		_, user := sandboxAllocateAPI(t, []http.HandlerFunc{respond(http.StatusCreated, tt.answer)}, "ready")
+		want := `{"id":"` + sandboxID + `","status":"ready","os":"macos","image":"macos-26","session":"` + sessionID +
+			`","user":` + tt.user + `,"createdAt":"2026-12-01T10:00:00Z"}` + "\n"
+		if got := user.run("sandbox", "allocate"); got.stdout != want {
+			t.Errorf("%s: %s", name, got.stdout)
+		}
+	}
+}
+
+func TestSandboxCommandsSeeEveryPage(t *testing.T) {
+	pages := func(first, second string) terminal {
+		return loggedIn(newFakeAPI(t, map[string]http.HandlerFunc{
+			"GET /api/v1/sandboxes": func(w http.ResponseWriter, r *http.Request) {
+				body := `{"object":"list","data":[` + first + `],"nextCursor":"more"}`
+				if r.URL.Query().Get("cursor") == "more" {
+					body = `{"object":"list","data":[` + second + `]}`
+				}
+				respond(http.StatusOK, body)(w, r)
+			},
+		}))
+	}
+	one, other := sandboxJSON(sandboxID, "ready"), sandboxJSON(otherSandboxID, "ready")
+
+	got := pages(one, other).run("sandbox", "list", "--jq", ".data[].id")
+	if want := sandboxID + "\n" + otherSandboxID + "\n"; got.stdout != want {
+		t.Errorf("list: %q", got.stdout)
+	}
+	if got := pages("", one).run("sandbox", "get", "--jq", ".id"); got.stdout != sandboxID+"\n" {
+		t.Errorf("the only one is on the second page: %q", got.stdout)
+	}
+	several := pages(one, other).run("sandbox", "get")
+	several.expectExit(t, exitUsage)
+	expectContains(t, several.stderr, "several sandboxes")
 }
 
 // stuckAfter writes text until it ended with a partial line, then stops reading.
