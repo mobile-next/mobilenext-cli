@@ -221,6 +221,30 @@ func TestALoginFromBeforeNotesIsNoted(t *testing.T) {
 	}
 }
 
+func TestLogoutSaysWhenItCouldNotCheckTheKeyring(t *testing.T) {
+	store := newTestStore(t)
+	keyring.MockInitWithError(errLocked)
+	must(t, store.SaveToFile("host", wantToken))
+	if err := store.Delete("host"); !errors.Is(err, ErrKeyringUnchecked) || errors.Is(err, ErrNotLoggedIn) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := store.Delete("host"); !errors.Is(err, ErrKeyringUnchecked) || !errors.Is(err, ErrNotLoggedIn) {
+		t.Fatalf("second logout: %v", err)
+	}
+}
+
+func TestATokenTheKeyringKeptIsNotDeleted(t *testing.T) {
+	for name, read := range map[string]func() (string, error){
+		"still there": func() (string, error) { return wantToken, nil },
+		"no answer":   func() (string, error) { return "", errLocked },
+	} {
+		if err := verifyDeleted(read); !errors.Is(err, errNotDeleted) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	must(t, verifyDeleted(func() (string, error) { return "", keyring.ErrNotFound }))
+}
+
 func TestAFailedLoginKeepsTheOldOne(t *testing.T) {
 	store := newTestStore(t)
 	must(t, store.SaveToFile("host", wantToken))

@@ -180,6 +180,10 @@ func releaseByID(ctx context.Context, client *api.Client, id string) (*api.Relea
 		return released, err
 	}
 	device, findErr := findDevice(ctx, client, id)
+	if findErr != nil && !errors.Is(findErr, errNotYourDevice) {
+		// The device may be running for all that is known, so this is not "not found".
+		return nil, findErr
+	}
 	if findErr != nil || device.ID == id {
 		return nil, err
 	}

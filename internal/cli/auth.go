@@ -177,9 +177,14 @@ func runLogout(env *runtimeEnv) error {
 		return fmt.Errorf("open credentials: %w", err)
 	}
 	err = store.Delete(base.Host)
-	loggedOut := err == nil
-	if err != nil && !errors.Is(err, auth.ErrNotLoggedIn) {
+	unchecked := errors.Is(err, auth.ErrKeyringUnchecked)
+	if err != nil && !unchecked && !errors.Is(err, auth.ErrNotLoggedIn) {
 		return fmt.Errorf("log out: %w", err)
+	}
+	loggedOut := !errors.Is(err, auth.ErrNotLoggedIn)
+	if unchecked {
+		env.notify("Warning: the OS keyring could not be checked. If you ever logged in with it on this machine, " +
+			"log out again once it works.")
 	}
 
 	if env.Getenv(auth.TokenEnv) != "" {

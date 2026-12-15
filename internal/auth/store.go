@@ -34,6 +34,11 @@ var (
 	// ErrNotLoggedIn means there is no token for the host.
 	ErrNotLoggedIn = errors.New("not logged in")
 
+	// ErrKeyringUnchecked comes with a logout that did all it could, on a machine whose
+	// keyring did not answer and was not known to hold a token.
+	ErrKeyringUnchecked = errors.New("the OS keyring could not be checked")
+
+	errNotDeleted     = errors.New("the OS keyring did not delete the token")
 	errNotStored      = errors.New("the OS keyring accepted the token but did not keep it")
 	errKeyringTimeout = errors.New("the OS keyring did not answer; it may be locked")
 )
@@ -185,7 +190,7 @@ func (s *Store) SaveToFile(host, token string) error {
 }
 
 // Delete removes the stored token for host, or returns ErrNotLoggedIn when there is none. It
-// fails when a token may be left behind.
+// fails when the keyring is known to hold a token that could not be deleted.
 func (s *Store) Delete(host string) error {
 	saved, err := s.read(host)
 	if err != nil {
@@ -193,7 +198,9 @@ func (s *Store) Delete(host string) error {
 	}
 
 	keyringErr := keyringDelete(host)
-	if keyringErr != nil && !errors.Is(keyringErr, keyring.ErrNotFound) && saved.Keyring {
+	// A token is there when a login was noted, or when the keyring was just seen to keep it.
+	known := saved.Keyring || errors.Is(keyringErr, errNotDeleted)
+	if keyringErr != nil && !errors.Is(keyringErr, keyring.ErrNotFound) && known {
 		return errors.Join(
 			fmt.Errorf("a token is still in the OS keyring; unlock it and log out again: %w", keyringErr),
 			s.write(host, record{Keyring: true}),
@@ -202,10 +209,14 @@ func (s *Store) Delete(host string) error {
 	if err := os.Remove(s.path(host)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("delete credentials: %w", err)
 	}
+	var result error
 	if saved.Token == "" && keyringErr != nil {
-		return ErrNotLoggedIn
+		result = ErrNotLoggedIn
 	}
-	return nil
+	if keyringErr != nil && !errors.Is(keyringErr, keyring.ErrNotFound) && !errors.Is(keyringErr, keyring.ErrUnsupportedPlatform) {
+		return errors.Join(result, fmt.Errorf("%w: %w", ErrKeyringUnchecked, keyringErr))
+	}
+	return result
 }
 
 func (s *Store) path(host string) string {
@@ -277,8 +288,26 @@ func keyringSet(host, token string) error {
 	})
 }
 
+// keyringDelete looks afterwards: on Linux a person can dismiss the question that a keyring
+// asks before it deletes, and the library reports that as done.
 func keyringDelete(host string) error {
-	return withKeyringTimeout(func() error { return keyring.Delete(keyringService, host) })
+	return withKeyringTimeout(func() error {
+		if err := keyring.Delete(keyringService, host); err != nil {
+			return err //nolint:wrapcheck // Wrapped by the callers.
+		}
+		return verifyDeleted(func() (string, error) { return keyring.Get(keyringService, host) })
+	})
+}
+
+func verifyDeleted(read func() (string, error)) error {
+	_, err := read()
+	if errors.Is(err, keyring.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errNotDeleted, err)
+	}
+	return errNotDeleted
 }
 
 // withKeyringTimeout gives up on a keyring call that does not return. The channel is
