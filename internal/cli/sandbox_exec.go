@@ -48,6 +48,8 @@ var (
 	errScript       = errors.New("the sandbox did not answer as expected")
 	errLostCommand  = errors.New("lost contact with the sandbox; the command may still be running there")
 	errCommandSized = errors.New("the command is too long; push it as a script and run that")
+	errWriteOutput  = errors.New("write output")
+	errLostOutput   = errors.New("lost contact with the sandbox; the command ended, but not all of its output came back")
 	errNotStarted   = errors.New("could not start the command in the sandbox; its disk may be full")
 	errJobGone      = errors.New("the command's files in the sandbox are gone, with its output and exit code")
 	errNoExitCode   = errors.New("the command ended without writing down its exit code; the sandbox's disk may be full")
@@ -210,6 +212,10 @@ type job struct {
 
 	outRead int64
 	errRead int64
+	// finished is set once the exit code is known: what is left is reading the output.
+	finished bool
+	// errMidLine is set while what went to stderr does not end a line.
+	errMidLine bool
 }
 
 // jobState is what one call finds.
@@ -228,12 +234,23 @@ func (j *job) run(ctx context.Context, script string, timeout time.Duration) (in
 		running = limited
 	}
 
-	exitCode, err := j.follow(running, script)
+	exitCode, err := j.follow(running, ctx, script)
 	if err == nil {
 		j.cleanUp(ctx)
 		return exitCode, nil
 	}
+	// The CLI's own words start on a line of their own.
+	if j.errMidLine {
+		_, _ = io.WriteString(j.stderr, "\n")
+	}
+	if j.finished {
+		return 0, err
+	}
 	if running.Err() == nil {
+		// The command would run on without anyone reading its output.
+		if errors.Is(err, errWriteOutput) && !j.stop(ctx) {
+			j.env.notify("Warning: could not confirm that the command was stopped in the sandbox.")
+		}
 		return 0, err
 	}
 	// The command would run on without anyone listening.
@@ -251,8 +268,10 @@ func (j *job) run(ctx context.Context, script string, timeout time.Duration) (in
 	}
 }
 
-func (j *job) follow(ctx context.Context, script string) (int, error) {
-	start := j.startScript(script)
+// follow starts the command and passes on its output until it ends. running limits the
+// command, and parent only the reading of what is left once it ended.
+func (j *job) follow(running, parent context.Context, script string) (int, error) {
+	ctx, start := running, j.startScript(script)
 	for failed := 0; ; {
 		state, err := j.look(ctx, start)
 		if err != nil {
@@ -268,6 +287,9 @@ func (j *job) follow(ctx context.Context, script string) (int, error) {
 
 		if err := j.pass(state); err != nil {
 			return 0, err
+		}
+		if state.exit != "" {
+			j.finished, ctx = true, parent
 		}
 		// A full chunk means there may be more to fetch.
 		if state.exit != "" && len(state.out) < outputChunk && len(state.err) < outputChunk {
@@ -294,9 +316,11 @@ func (j *job) explain(ctx context.Context, start string, err error) error {
 	switch _, refused := errors.AsType[*api.Error](err); {
 	case ctx.Err() != nil, errors.Is(err, errNotStarted), errors.Is(err, errJobGone), errors.Is(err, errNoExitCode):
 		return err
-	case start != "" && refused:
+	case start != "" && refused && !isTransient(err):
 		// The server does not say why it refuses a sandbox that is not the caller's.
 		return withHint(err, hintListSandboxes)
+	case j.finished:
+		return fmt.Errorf("%w: %v", errLostOutput, err) //nolint:errorlint // As below.
 	default:
 		// Not %w: an API error inside would be reported instead, without the warning that
 		// the command may still run.
@@ -308,10 +332,13 @@ func (j *job) pass(state *jobState) error {
 	j.outRead += int64(len(state.out))
 	j.errRead += int64(len(state.err))
 	if _, err := j.stdout.Write(state.out); err != nil {
-		return fmt.Errorf("write output: %w", err)
+		return fmt.Errorf("%w: %w", errWriteOutput, err)
+	}
+	if len(state.err) > 0 {
+		j.errMidLine = state.err[len(state.err)-1] != '\n'
 	}
 	if _, err := j.stderr.Write(state.err); err != nil {
-		return fmt.Errorf("write output: %w", err)
+		return fmt.Errorf("%w: %w", errWriteOutput, err)
 	}
 	return nil
 }

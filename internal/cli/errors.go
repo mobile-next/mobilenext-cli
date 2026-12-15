@@ -171,6 +171,7 @@ func classifyLocal(err error) outcome {
 		{errNotStarted, outcome{exitFailure, "command_not_started", "run `mobilenext sandbox exec df -h /tmp` to see how much space is free"}},
 		{errJobGone, outcome{exitFailure, "command_lost", ""}},
 		{errNoExitCode, outcome{exitFailure, "command_lost", ""}},
+		{errLostOutput, outcome{exitFailure, "sandbox_lost", "run `mobilenext sandbox get` to see whether it is still there"}},
 		{errLostCommand, outcome{exitFailure, "sandbox_lost", "run `mobilenext sandbox get` to see whether it is still there"}},
 		{errCopyMissing, outcome{exitNotFound, "file_not_found", "a path is relative to the home of the build user, or absolute"}},
 		{errCopyOntoDir, outcome{exitConflict, "destination_is_folder", "end the path in the sandbox with the file name, or remove the folder"}},

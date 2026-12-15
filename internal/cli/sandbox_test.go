@@ -648,3 +648,43 @@ func TestPullRefusesALargeFileFirst(t *testing.T) {
 		t.Fatalf("left behind: %v", left)
 	}
 }
+
+type brokenPipe struct{}
+
+func (brokenPipe) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestExecStopsTheCommandWhenItsOutputCannotBeWritten(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	user.out = brokenPipe{}
+	user.run("sandbox", "exec", `bash -c 'while true; do touch beat; echo x; sleep 0.05; done'`).expectExit(t, exitFailure)
+	expectStopped(t, mac.home)
+}
+
+func TestExecErrorsStartOnALineOfTheirOwn(t *testing.T) {
+	_, user := newSandboxMac(t)
+	got := user.run("sandbox", "exec", "--timeout", "1s", "printf progress >&2; sleep 3")
+	got.expectExit(t, exitTimeout)
+	expectContains(t, got.stderr, "progress\n{\"error\":")
+}
+
+func TestExecReadsAllTheOutputOfACommandThatEndedInTime(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	mac.onCall(2, func() { time.Sleep(1500 * time.Millisecond) })
+	// The first call finds the command ended, as the pause makes its first look see nothing,
+	// and the rest of the output comes after the timeout.
+	got := user.run("sandbox", "exec", "--timeout", "1s", "sleep 0.1; seq 1 120000")
+	got.expectExit(t, exitOK)
+	if lines := strings.Count(got.stdout, "\n"); lines != 120000 {
+		t.Fatalf("%d lines", lines)
+	}
+}
+
+func TestExecWhoseStartAnswersAreAllLostSaysItMayRun(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	user.jobRoot = t.TempDir()
+	mac.dropAnswers.Store(maxFailedPolls)
+	got := user.run("sandbox", "exec", "--json", "true")
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, `"code":"sandbox_lost"`)
+	expectContains(t, got.stderr, "may still be running")
+}
