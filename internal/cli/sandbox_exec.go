@@ -1,0 +1,382 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mobile-next/mobilenext-cli/internal/api"
+)
+
+const (
+	// maxCommandBytes keeps a command well under what macOS lets one take.
+	maxCommandBytes = 256 << 10
+	// outputChunk is how much of each stream one call brings back. In base64, both together
+	// stay under the half megabyte at which the server cuts output.
+	outputChunk = 128 << 10
+	// pollTicks quarter-seconds is how long one call waits for output. The server allows 30
+	// seconds for the whole call.
+	pollTicks = 60
+	// maxFailedPolls is how many calls in a row may fail before the CLI stops following a
+	// command that is itself running on.
+	maxFailedPolls = 5
+	// retryPause is the wait before a failed call is made again.
+	retryPause = 2 * time.Second
+	// stopTimeout bounds stopping the command after Ctrl-C. Some Macs take one call at a time,
+	// so the stop can have to wait for a call that is itself waiting for output.
+	stopTimeout = 30 * time.Second
+
+	decodeBase64 = `/usr/bin/perl -MMIME::Base64 -0777 -ne 'print decode_base64($_)'`
+)
+
+var (
+	errExecTimeout  = errors.New("the command took too long and was stopped")
+	errScript       = errors.New("the sandbox did not answer as expected")
+	errLostCommand  = errors.New("lost contact with the sandbox; the command may still be running there")
+	errCommandSized = errors.New("the command is too long; push it as a script and run that")
+)
+
+// exitError ends the CLI with the exit code of a command that ran in a sandbox. The command
+// has already said what went wrong.
+type exitError int
+
+func (e exitError) Error() string { return "exit code " + strconv.Itoa(int(e)) }
+
+type execFlags struct {
+	dir     string
+	env     []string
+	timeout time.Duration
+}
+
+func newSandboxExecCmd(env *runtimeEnv) *cobra.Command {
+	flags := &execFlags{}
+	cmd := &cobra.Command{
+		Use:   "exec <command> [args]...",
+		Short: "Run a command in a sandbox",
+		Long: `Run a command in a sandbox, print its output as it comes, and exit with its exit code.
+
+One argument is a bash command line, so pipes, && and $VARIABLES work in it. Several are a
+program and its arguments, passed on exactly as they are. Flags of exec itself go before the
+command.
+
+It runs as long as it needs. Ctrl-C or --timeout stops it. It gets no input, and starts in the
+home of the build user unless --cwd says otherwise. Each command is a new shell: cd and exports
+do not carry over to the next one.
+
+The output is the command's own, also when piped. With --json it comes at the end, as
+{"exitCode","stdout","stderr"}.
+
+An exit code can come from the command or from mobilenext itself. mobilenext always prints an
+error with its own.`,
+		Example: `  mobilenext sandbox exec "cd shop && xcodebuild -scheme Shop build | tail -20"
+  mobilenext sandbox exec --cwd shop --env CI=1 -- npm run "build ios"
+  mobilenext sandbox exec --timeout 20m ./build.sh`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 || args[0] == "" {
+				return exactArgs("command")(cmd, nil)
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error { return runExec(cmd.Context(), env, flags, args) },
+	}
+	sandboxFlag(env, cmd)
+	// What follows the command belongs to it.
+	cmd.Flags().SetInterspersed(false)
+	cmd.Flags().StringVar(&flags.dir, "cwd", "", "`directory` in the sandbox to run in")
+	cmd.Flags().StringArrayVar(&flags.env, "env", nil, "environment variable `KEY=VALUE`")
+	cmd.Flags().DurationVar(&flags.timeout, "timeout", 0, "stop the command after this long (default: never)")
+	return cmd
+}
+
+// script turns the flags and the command into bash.
+func (f *execFlags) script(args []string) (string, error) {
+	var script strings.Builder
+	for _, variable := range f.env {
+		key, value, found := strings.Cut(variable, "=")
+		if !found || !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(key) {
+			return "", usagef("--env %q must be KEY=VALUE", variable)
+		}
+		script.WriteString("export " + key + "=" + shellQuote(value) + "\n")
+	}
+	if f.dir != "" {
+		script.WriteString("cd -- " + remotePath(f.dir) + " || exit 1\n")
+	}
+	if len(args) == 1 {
+		script.WriteString(args[0])
+	} else {
+		quoted := make([]string, len(args))
+		for i, arg := range args {
+			quoted[i] = shellQuote(arg)
+		}
+		script.WriteString(strings.Join(quoted, " "))
+	}
+	script.WriteString("\n")
+	if script.Len() > maxCommandBytes {
+		return "", usagef("%w", errCommandSized)
+	}
+	return script.String(), nil
+}
+
+func shellQuote(text string) string {
+	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
+}
+
+// remotePath quotes a path in the sandbox, and lets ~ mean the home directory there.
+func remotePath(path string) string {
+	if path == "~" {
+		return `"$HOME"`
+	}
+	if rest, inHome := strings.CutPrefix(path, "~/"); inHome {
+		return `"$HOME"/` + shellQuote(rest)
+	}
+	if strings.HasPrefix(path, "-") {
+		path = "./" + path
+	}
+	return shellQuote(path)
+}
+
+type execResult struct {
+	ExitCode int    `json:"exitCode"`
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
+}
+
+func runExec(ctx context.Context, env *runtimeEnv, flags *execFlags, args []string) error {
+	if flags.timeout < 0 {
+		return usagef("--timeout cannot be negative")
+	}
+	script, err := flags.script(args)
+	if err != nil {
+		return err
+	}
+	client, err := env.client()
+	if err != nil {
+		return err
+	}
+	shell, err := env.shell(ctx, client)
+	if err != nil {
+		return err
+	}
+
+	// The command's own output is passed on untouched, colors included.
+	job := &job{env: env, shell: shell, id: rand.Text(), stdout: env.rawOut, stderr: env.rawErr}
+	var stdout, stderr bytes.Buffer
+	if env.askedForJSON() {
+		job.stdout, job.stderr = &stdout, &stderr
+	}
+	exitCode, err := job.run(ctx, script, flags.timeout)
+	if err != nil {
+		return err
+	}
+	if env.askedForJSON() {
+		result := execResult{ExitCode: exitCode, Stdout: stdout.String(), Stderr: stderr.String()}
+		if err := env.print(result, nil); err != nil {
+			return err
+		}
+	}
+	if exitCode != 0 {
+		return exitError(exitCode)
+	}
+	return nil
+}
+
+// job is a command running in a sandbox. The server waits 30 seconds for a call, and a build
+// takes longer, so the command runs in the background there and writes to files, and short
+// calls fetch what it wrote. Every call can be repeated: one that starts a job that exists
+// only looks at it.
+type job struct {
+	env    *runtimeEnv
+	shell  *api.Shell
+	id     string
+	stdout io.Writer
+	stderr io.Writer
+
+	outRead int64
+	errRead int64
+}
+
+// jobState is what one call finds.
+type jobState struct {
+	// exit is empty while the command runs.
+	exit string
+	out  []byte
+	err  []byte
+}
+
+func (j *job) run(ctx context.Context, script string, timeout time.Duration) (int, error) {
+	running := ctx
+	if timeout > 0 {
+		limited, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		running = limited
+	}
+
+	exitCode, err := j.follow(running, script)
+	if err == nil {
+		return exitCode, nil
+	}
+	if running.Err() == nil {
+		return 0, err
+	}
+	// The command would run on without anyone listening.
+	if !j.stop(ctx) {
+		j.env.notify("Warning: could not confirm that the command was stopped in the sandbox.")
+	}
+	if ctx.Err() == nil {
+		return 0, fmt.Errorf("%w (%s)", errExecTimeout, timeout)
+	}
+	return 0, err
+}
+
+func (j *job) follow(ctx context.Context, script string) (int, error) {
+	start := j.startScript(script)
+	for failed := 0; ; {
+		state, err := j.look(ctx, start)
+		if err != nil {
+			if failed++; failed >= maxFailedPolls || !j.worthRepeating(ctx, start, err) {
+				return 0, j.explain(ctx, start, err)
+			}
+			if err := sleep(ctx, min(retryPause, j.env.pollInterval)); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		failed, start = 0, ""
+
+		if err := j.pass(state); err != nil {
+			return 0, err
+		}
+		// A full chunk means there may be more to fetch.
+		if state.exit != "" && len(state.out) < outputChunk && len(state.err) < outputChunk {
+			exitCode, err := strconv.Atoi(state.exit)
+			if err != nil {
+				return 0, fmt.Errorf("%w: exit code %q", errScript, state.exit)
+			}
+			return exitCode, nil
+		}
+	}
+}
+
+// worthRepeating reports whether a failed look may work the next time. Until the command has
+// started (start is not empty) a refusal is the answer.
+func (j *job) worthRepeating(ctx context.Context, start string, err error) bool {
+	return ctx.Err() == nil && (start == "" || isTransient(err))
+}
+
+func (j *job) explain(ctx context.Context, start string, err error) error {
+	switch _, refused := errors.AsType[*api.Error](err); {
+	case ctx.Err() != nil:
+		return err
+	case start != "" && refused:
+		// The server does not say why it refuses a sandbox that is not the caller's.
+		return withHint(err, hintListSandboxes)
+	default:
+		return fmt.Errorf("%w: %w", errLostCommand, err)
+	}
+}
+
+func (j *job) pass(state *jobState) error {
+	j.outRead += int64(len(state.out))
+	j.errRead += int64(len(state.err))
+	if _, err := j.stdout.Write(state.out); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	if _, err := j.stderr.Write(state.err); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	return nil
+}
+
+func (j *job) dir() string { return "/tmp/mobilenext-exec-" + j.id }
+
+// startScript starts the command, unless an earlier call with the same id did.
+//
+// The command gets a process group of its own (set -m), so that all of it can be stopped. It
+// is read with "." in a subshell, so it has the PATH that the server sets up for the call, and
+// an exit in it does not skip writing down the exit code.
+func (j *job) startScript(script string) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(script))
+	return `if mkdir -m 700 "$d" 2>/dev/null; then
+printf %s '` + encoded + `' | ` + decodeBase64 + ` > "$d/cmd"
+: > "$d/out"; : > "$d/err"
+set -m
+( set +m; trap '' HUP; ( . "$d/cmd" ); echo $? > "$d/exit.new"; mv "$d/exit.new" "$d/exit" ) > "$d/out" 2> "$d/err" < /dev/null &
+echo $! > "$d/pid"
+set +m
+fi
+`
+}
+
+// look waits a while for something new, and returns it. The exit code is read before the
+// output, so output written in between is not mistaken for all of it.
+func (j *job) look(ctx context.Context, start string) (*jobState, error) {
+	script := fmt.Sprintf(`d=%s
+%so=%d; e=%d; i=0
+while [ $i -lt %d ] && [ ! -f "$d/exit" ] && [ $(wc -c < "$d/out") -le $o ] && [ $(wc -c < "$d/err") -le $e ]; do
+sleep 0.25; i=$((i+1))
+done
+x=$(cat "$d/exit" 2>/dev/null)
+part() { tail -c +$(($2+1)) "$1" | head -c %d | base64 | tr -d '\n'; }
+reply "$x" "$(part "$d/out" $o)" "$(part "$d/err" $e)"
+`, shellQuote(j.dir()), start, j.outRead, j.errRead, pollTicks, outputChunk)
+
+	const fields = 3
+	reply, err := runScript(ctx, j.shell, script, fields)
+	if err != nil {
+		return nil, err
+	}
+	state := &jobState{exit: reply[0]}
+	var outErr, errErr error
+	state.out, outErr = base64.StdEncoding.DecodeString(reply[1])
+	state.err, errErr = base64.StdEncoding.DecodeString(reply[2])
+	if err := errors.Join(outErr, errErr); err != nil {
+		return nil, fmt.Errorf("%w: %w", errScript, err)
+	}
+	return state, nil
+}
+
+// stop interrupts the command, as Ctrl-C would, and kills what is left of it after 2 seconds.
+// Noting an exit code ends a call that still waits for output.
+func (j *job) stop(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+	defer cancel()
+
+	j.env.progress("Stopping the command...")
+	_, err := runScript(ctx, j.shell, `d=`+shellQuote(j.dir())+`
+p=$(cat "$d/pid") || exit 1
+kill -INT -- -$p 2>/dev/null
+i=0; while [ $i -lt 20 ] && kill -0 -- -$p 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+kill -KILL -- -$p 2>/dev/null
+[ -f "$d/exit" ] || echo 130 > "$d/exit"
+reply stopped
+`, 1)
+	return err == nil
+}
+
+// runScript runs a short script that ends with reply, a function that sends back values. They
+// are found by a mark made for this call: a login shell can print lines of its own.
+func runScript(ctx context.Context, shell *api.Shell, script string, fields int) ([]string, error) {
+	mark := rand.Text()
+	result, err := shell.Run(ctx, `reply() { printf '\n%s' `+mark+`; for f in "$@"; do printf ':%s' "$f"; done; echo; }
+`+script)
+	if err != nil {
+		return nil, err
+	}
+	_, line, found := strings.Cut(result.Stdout, "\n"+mark+":")
+	line, _, whole := strings.Cut(line, "\n")
+	values := strings.Split(line, ":")
+	if !found || !whole || len(values) != fields {
+		return nil, fmt.Errorf("%w (exit code %d): %s", errScript, result.ExitCode, strings.TrimSpace(result.Stderr))
+	}
+	return values, nil
+}

@@ -44,6 +44,8 @@ type download struct {
 	size int64
 	// write writes the bytes. An error means they are not to be kept.
 	write func(w io.Writer) error
+	// result, when set, is the JSON output for a file saved at path.
+	result func(path string) any
 }
 
 // checkOutput refuses a terminal before anything is fetched.
@@ -73,8 +75,12 @@ func (f *downloadFlags) save(env *runtimeEnv, item *download) error {
 	if err := writeAtomically(path, f.force, item.write); err != nil {
 		return err
 	}
+	var result any = downloadResult{ID: item.id, Path: path, Bytes: item.size}
+	if item.result != nil {
+		result = item.result(path)
+	}
 	return env.print(
-		downloadResult{ID: item.id, Path: path, Bytes: item.size},
+		result,
 		[][]string{{fmt.Sprintf("Saved %s (%s).", path, formatSize(item.size))}},
 	)
 }

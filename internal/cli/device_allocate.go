@@ -342,12 +342,7 @@ func isTransient(err error) bool {
 }
 
 func (a *allocation) pause(ctx context.Context) error {
-	select {
-	case <-ctx.Done():
-		return fmt.Errorf("wait for a device: %w", ctx.Err())
-	case <-time.After(a.env.pollInterval):
-		return nil
-	}
+	return sleep(ctx, a.env.pollInterval)
 }
 
 // abandon gives back whatever the attempt holds. A device can be between two of the server's

@@ -25,6 +25,9 @@ const (
 	exitInterrupted = 130
 )
 
+// codeTimeout is the error code of anything that took too long.
+const codeTimeout = "timeout"
+
 const exitCodesHelp = `Exit codes:
   0    success
   1    the command failed
@@ -44,6 +47,7 @@ const (
 	hintAnotherDevice = "run the same command again, or choose another device from `mobilenext device models`"
 	hintLongerTimeout = "run the same command again with a longer --timeout, at most 1h"
 	hintStillStarting = "wait until `mobilenext device list` no longer shows it as allocating"
+	hintListSandboxes = "run `mobilenext sandbox list` to see them; commands only run on the ones you allocated"
 	hintBalance       = "run `mobilenext billing balance` to see what is left and what to fix"
 	hintLogin         = "run `mobilenext auth login`, which a person approves in a browser, or set " +
 		auth.TokenEnv + " to an API key"
@@ -94,6 +98,9 @@ type outcome struct {
 
 // reportError prints err, which cmd returned, and returns the exit code for it.
 func (e *runtimeEnv) reportError(ctx context.Context, cmd *cobra.Command, err error) int {
+	if status, found := errors.AsType[exitError](err); found {
+		return int(status)
+	}
 	result := e.classify(ctx, cmd, err)
 	if hinted, found := errors.AsType[*hintedError](err); found {
 		result.hint = hinted.hint
@@ -154,9 +161,18 @@ func classifyLocal(err error) outcome {
 		{errWrongPlatform, outcome{exitFailure, "platform_mismatch", ""}},
 		{errAllocateTimeout, outcome{exitTimeout, "allocate_timeout", hintLongerTimeout}},
 		{errAllocateFailed, outcome{exitFailure, "allocate_failed", hintAnotherDevice}},
+		{errNoSandbox, outcome{exitNotFound, "no_sandbox", "run `mobilenext sandbox allocate` to get one"}},
+		{errNotYourSandbox, outcome{exitNotFound, "sandbox_not_found", hintListSandboxes}},
+		{errSandboxStarting, outcome{exitConflict, "sandbox_provisioning", "wait until `mobilenext sandbox get` shows it as ready"}},
+		{errSandboxTimeout, outcome{exitTimeout, "allocate_timeout", hintLongerTimeout}},
+		{errSandboxFailed, outcome{exitFailure, "allocate_failed", "run `mobilenext sandbox allocate` again"}},
+		{errExecTimeout, outcome{exitTimeout, codeTimeout, "run it again with a longer --timeout"}},
+		{errLostCommand, outcome{exitFailure, "sandbox_lost", "run `mobilenext sandbox get` to see whether it is still there"}},
+		{errCopyMissing, outcome{exitNotFound, "file_not_found", "a path is relative to the home of the build user, or absolute"}},
+		{errCopyTooLarge, outcome{exitLimit, "file_too_large", ""}},
 		{errFilter, outcome{exitFailure, "jq_failed", "do not repeat a command that changes something just to see its output"}},
-		{api.ErrStalled, outcome{exitTimeout, "timeout", "run the command again"}},
-		{context.DeadlineExceeded, outcome{exitTimeout, "timeout", "run the command again"}},
+		{api.ErrStalled, outcome{exitTimeout, codeTimeout, "run the command again"}},
+		{context.DeadlineExceeded, outcome{exitTimeout, codeTimeout, "run the command again"}},
 	} {
 		if errors.Is(err, known.err) {
 			return known.result
@@ -201,6 +217,7 @@ func exitForStatus(status int) int {
 func apiOutcomes() map[string]outcome {
 	return map[string]outcome{
 		"device_not_allocated": {exit: exitNotFound, hint: hintListDevices},
+		"sandbox_not_found":    {exit: exitNotFound, hint: hintListSandboxes},
 		"device_not_found":     {exit: exitNotFound, hint: hintListDevices},
 		"file_not_found":       {exit: exitNotFound, hint: "run `mobilenext file list` to see your files"},
 		"app_not_found":        {exit: exitNotFound, hint: "run `mobilenext app list` to see your apps"},
@@ -223,6 +240,12 @@ func apiOutcomes() map[string]outcome {
 		"billing_blocked":      {exit: exitLimit, hint: hintBalance},
 		"concurrency_limit": {
 			exit: exitLimit, hint: "run `mobilenext device release` on a device you no longer need, or leave out --no-wait to wait in line",
+		},
+		"plan_required":         {exit: exitLimit, hint: hintBalance},
+		"sandbox_limit_reached": {exit: exitLimit, hint: "run `mobilenext sandbox list` and release one that is no longer needed"},
+		"no_sandbox_available":  {exit: exitConflict, hint: "leave out --no-wait to wait in line"},
+		"sandboxes_not_available": {
+			exit: exitFailure, hint: "sandboxes are not open to every account yet; write to support@mobilenext.ai",
 		},
 		"queue_full":             {exit: exitLimit, hint: "try again in a few minutes"},
 		"rate_limited":           {exit: exitLimit, hint: "try again in a few minutes"},

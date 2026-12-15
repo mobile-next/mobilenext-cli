@@ -20,7 +20,6 @@ const deviceEnv = "MOBILENEXT_DEVICE"
 
 var (
 	errNoDevice      = errors.New("you have no device")
-	errEmptyDevice   = errors.New("the device id is empty")
 	errNotYourDevice = errors.New("not one of your devices")
 	errStillStarting = errors.New("the device is still starting")
 	errWrongPlatform = errors.New("wrong platform")
@@ -59,31 +58,8 @@ func deviceFlag(env *runtimeEnv, cmd *cobra.Command) {
 	if cmd.HasSubCommands() {
 		flags = cmd.PersistentFlags()
 	}
-	flags.Var(&deviceValue{target: &env.device}, "device", "device `id` (default $"+deviceEnv+", or your only device)")
+	flags.Var(&idValue{target: &env.device}, "device", "device `id` (default $"+deviceEnv+", or your only device)")
 }
-
-// deviceValue is --device. An empty one is refused, not read as absent: it is what an unset
-// shell variable looks like, and the command would act on another device.
-type deviceValue struct {
-	target *string
-}
-
-func (v *deviceValue) Set(id string) error {
-	if id == "" {
-		return errEmptyDevice
-	}
-	*v.target = id
-	return nil
-}
-
-func (v *deviceValue) String() string {
-	if v.target == nil {
-		return ""
-	}
-	return *v.target
-}
-
-func (v *deviceValue) Type() string { return "id" }
 
 func (e *runtimeEnv) chosenDevice() string {
 	if e.device != "" {
@@ -291,7 +267,7 @@ func optionalArg(cmd *cobra.Command, args []string) error {
 		return usagef("unexpected argument %q; usage: %s", args[1], cmd.UseLine())
 	}
 	if len(args) == 1 && args[0] == "" {
-		return usagef("%w", errEmptyDevice)
+		return usagef("%w", errEmptyID)
 	}
 	if len(args) == 1 && cmd.Flags().Changed("device") {
 		return usagef("name the device once, as an argument or with --device")

@@ -1,0 +1,478 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const (
+	sandboxID      = "33333333-2222-4333-8444-555555555555"
+	otherSandboxID = "44444444-2222-4333-8444-555555555555"
+
+	allocateSandboxPath = "POST /api/v1/sessions/" + sessionID + "/sandboxes"
+	sandboxRoute        = "/api/v1/sessions/" + sessionID + "/sandboxes/" + sandboxID
+)
+
+func sandboxJSON(id, status string) string {
+	return fmt.Sprintf(`{"id":%q,"status":%q,"os":"macos","image":"macos-26","sessionId":%q,"allocatedBy":"dev@example.com"}`,
+		id, status, sessionID)
+}
+
+func sandboxList(sandboxes ...string) http.HandlerFunc {
+	return respond(http.StatusOK, `{"object":"list","data":[`+strings.Join(sandboxes, ",")+`]}`)
+}
+
+// sandboxMac is a fake server whose sandbox is this machine: commands run in its bash.
+type sandboxMac struct {
+	*fakeAPI
+
+	home string
+	// dropAnswers loses the answer of this many calls after the command has run.
+	dropAnswers atomic.Int32
+}
+
+func newSandboxMac(t *testing.T) (*sandboxMac, terminal) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("a sandbox is a Mac, and these commands need its shell")
+	}
+	mac := &sandboxMac{home: t.TempDir()}
+	mac.fakeAPI = newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/sandboxes": sandboxList(sandboxJSON(sandboxID, "ready")),
+		"POST /rpc":             mac.serve,
+	})
+	return mac, loggedIn(mac.fakeAPI)
+}
+
+func (m *sandboxMac) serve(w http.ResponseWriter, r *http.Request) {
+	const serverOutputLimit, serverBodyLimit = 512 << 10, 1 << 20
+	body, _ := io.ReadAll(r.Body)
+	call := struct {
+		Method string `json:"method"`
+		Params struct {
+			HostID  string `json:"sandboxId"`
+			Command string `json:"command"`
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		} `json:"params"`
+	}{}
+	if err := json.Unmarshal(body, &call); err != nil || len(body) > serverBodyLimit || call.Params.HostID != sandboxID {
+		respond(http.StatusOK, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Server error","data":"internal error"}}`)(w, r)
+		return
+	}
+
+	var result any = map[string]any{"path": call.Params.Path}
+	if call.Method == "sandbox.tools.write" {
+		if err := os.WriteFile(call.Params.Path, []byte(call.Params.Content), 0o600); err != nil {
+			panic(err)
+		}
+	} else {
+		result = m.bash(call.Params.Command, serverOutputLimit)
+	}
+	if m.dropAnswers.Add(-1) >= 0 {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	if err := json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": result}); err != nil {
+		panic(err)
+	}
+}
+
+func (m *sandboxMac) bash(command string, limit int) map[string]any {
+	// The real one is a login shell, which can have something to say first.
+	cmd := exec.Command("bash", "-c", "echo 'Welcome to your Mac'\n"+command)
+	cmd.Dir = m.home
+	cmd.Env = append(os.Environ(), "HOME="+m.home)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	_ = cmd.Run()
+	cutOff := func(text string) string { return text[:min(len(text), limit)] }
+	return map[string]any{
+		"stdout": cutOff(stdout.String()), "stderr": cutOff(stderr.String()), "exitCode": cmd.ProcessState.ExitCode(),
+	}
+}
+
+func TestExecIsTheCommandItself(t *testing.T) {
+	for name, tt := range map[string]struct {
+		args           []string
+		exit           int
+		stdout, stderr string
+	}{
+		"a command line":          {[]string{"echo one | tr a-z A-Z && echo two"}, 0, "ONE\ntwo\n", ""},
+		"a program and arguments": {[]string{"printf", "%s|", "a b", "$HOME", "it's"}, 0, "a b|$HOME|it's|", ""},
+		"its flags are its own":   {[]string{"echo", "--json", "--cwd"}, 0, "--json --cwd\n", ""},
+		"its exit code":           {[]string{"echo oops >&2; exit 7"}, 7, "", "oops\n"},
+		"a program's exit code":   {[]string{"false"}, 1, "", ""},
+		"a missing program":       {[]string{"no-such-program"}, 127, "", "not found"},
+		"no input":                {[]string{"cat; echo done"}, 0, "done\n", ""},
+		"a variable":              {[]string{"--env", "NAME=it's \"me\"", `echo "$NAME"`}, 0, "it's \"me\"\n", ""},
+		"a directory":             {[]string{"--cwd", "/", "pwd"}, 0, "/\n", ""},
+		"a missing directory":     {[]string{"--cwd", "nope", "echo ran"}, 1, "", "nope"},
+		"bytes and colors":        {[]string{`printf '\033[31mred\377\000'`}, 0, "\x1b[31mred\xff\x00", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, user := newSandboxMac(t)
+			for _, interactive := range []bool{false, true} {
+				user.interactive = interactive
+				got := user.run(append([]string{"sandbox", "exec"}, tt.args...)...)
+				got.expectExit(t, tt.exit)
+				if got.stdout != tt.stdout {
+					t.Errorf("stdout = %q, want %q", got.stdout, tt.stdout)
+				}
+				if tt.stderr == "" && got.stderr != "" {
+					t.Errorf("stderr = %q", got.stderr)
+				}
+				expectContains(t, got.stderr, tt.stderr)
+			}
+		})
+	}
+}
+
+func TestExecBringsBackMoreOutputThanOneCallCarries(t *testing.T) {
+	_, user := newSandboxMac(t)
+	got := user.run("sandbox", "exec", "seq 1 120000; seq 1 60000 >&2")
+	got.expectExit(t, exitOK)
+	for output, last := range map[string]int{got.stdout: 120000, got.stderr: 60000} {
+		lines := strings.Split(strings.TrimSpace(output), "\n")
+		if len(lines) != last || lines[last-1] != strconv.Itoa(last) {
+			t.Errorf("got %d lines, want %d", len(lines), last)
+		}
+	}
+}
+
+func TestExecShowsOutputWhileTheCommandRuns(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	looks := 0
+	mac.onRequest = func(route string) {
+		// The command only ends after the CLI came back for more, so with the first output.
+		if looks++; route == "POST /rpc" && looks > 2 {
+			if err := os.WriteFile(filepath.Join(mac.home, "go"), nil, 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	got := user.run("sandbox", "exec", "echo first; while [ ! -f go ]; do sleep 0.05; done; echo second")
+	got.expectExit(t, exitOK)
+	if got.stdout != "first\nsecond\n" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+}
+
+func TestExecAsJSON(t *testing.T) {
+	_, user := newSandboxMac(t)
+	got := user.run("sandbox", "exec", "--json", "echo out; echo err >&2; exit 3")
+	got.expectExit(t, 3)
+	if got.stdout != `{"exitCode":3,"stdout":"out\n","stderr":"err\n"}`+"\n" || got.stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q", got.stdout, got.stderr)
+	}
+}
+
+func TestALostAnswerDoesNotRunACommandTwice(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	mac.dropAnswers.Store(2)
+	got := user.run("sandbox", "exec", "echo x >> ran; cat ran")
+	got.expectExit(t, exitOK)
+	if got.stdout != "x\n" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+}
+
+// expectStopped checks that a command which touches a file over and over no longer does.
+func expectStopped(t *testing.T, home string) {
+	t.Helper()
+	beat := filepath.Join(home, "beat")
+	if _, err := os.Stat(beat); err != nil {
+		t.Fatalf("the command never ran: %v", err)
+	}
+	if err := os.Remove(beat); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if _, err := os.Stat(beat); err == nil {
+		t.Fatal("the command is still running in the sandbox")
+	}
+}
+
+// heartbeat runs in a child process, so that stopping only the shell is not enough.
+const heartbeat = `bash -c 'while true; do touch beat; sleep 0.05; done'; echo unreachable`
+
+func TestExecStopsTheCommandOnATimeout(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	got := user.run("sandbox", "exec", "--timeout", "1s", heartbeat)
+	got.expectExit(t, exitTimeout)
+	expectContains(t, got.stderr, "was stopped")
+	expectStopped(t, mac.home)
+}
+
+func TestExecStopsTheCommandOnCtrlC(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(filepath.Join(mac.home, "beat")); err == nil {
+				cancel()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	user.runContext(ctx, "sandbox", "exec", heartbeat).expectExit(t, exitInterrupted)
+	expectStopped(t, mac.home)
+}
+
+func TestExecOnASandboxOfSomeoneElse(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	got := user.run("sandbox", "exec", "--sandbox", otherSandboxID, "true")
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, "`mobilenext sandbox list`")
+	if calls := len(mac.rpcCalls(t)); calls != 1 {
+		t.Fatalf("%d calls", calls)
+	}
+}
+
+func TestCopyInAndOut(t *testing.T) {
+	// Longer than a part, not a multiple of one, and not text.
+	content := bytes.Repeat([]byte("\x00\xff\r\nabc"), 250_000)
+	for name, data := range map[string][]byte{"large": content, "empty": {}, "small": []byte("x")} {
+		t.Run(name, func(t *testing.T) {
+			mac, user := newSandboxMac(t)
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile("it's here.bin", data, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			got := user.run("sandbox", "push", "it's here.bin", "~/new folder/", "--jq", ".to, .bytes")
+			got.expectExit(t, exitOK)
+			there := filepath.Join(mac.home, "new folder", "it's here.bin")
+			if want := fmt.Sprintf("%s\n%d\n", there, len(data)); got.stdout != want {
+				t.Fatalf("stdout = %q, want %q", got.stdout, want)
+			}
+			arrived, err := os.ReadFile(there)
+			if err != nil || !bytes.Equal(arrived, data) {
+				t.Fatalf("%d bytes arrived of %d: %v", len(arrived), len(data), err)
+			}
+			if info, err := os.Stat(there); err != nil || info.Mode().Perm()&0o100 == 0 {
+				t.Errorf("it is no longer executable: %v, %v", info.Mode(), err)
+			}
+
+			user.run("sandbox", "pull", "new folder/it's here.bin", "back.bin").expectExit(t, exitOK)
+			if back, err := os.ReadFile("back.bin"); err != nil || !bytes.Equal(back, data) {
+				t.Fatalf("%d bytes came back of %d: %v", len(back), len(data), err)
+			}
+			user.run("sandbox", "pull", "new folder/it's here.bin", "back.bin").expectExit(t, exitUsage)
+			if got := user.run("sandbox", "pull", "new folder/it's here.bin", "-"); got.stdout != string(data) {
+				t.Fatalf("%d bytes on stdout", len(got.stdout))
+			}
+		})
+	}
+}
+
+func TestACopySurvivesLostAnswers(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	path := writeApp(t, "shop.ipa")
+	// The first call makes the folder, and is not repeated.
+	calls := 0
+	mac.onRequest = func(route string) {
+		if route == "POST /rpc" {
+			if calls++; calls == 2 {
+				mac.dropAnswers.Store(1)
+			}
+		}
+	}
+	user.run("sandbox", "push", path, "shop.ipa").expectExit(t, exitOK)
+	if arrived, err := os.ReadFile(filepath.Join(mac.home, "shop.ipa")); err != nil || string(arrived) != appBytes {
+		t.Fatalf("arrived %q, %v", arrived, err)
+	}
+}
+
+func TestCopyFromAMissingFile(t *testing.T) {
+	_, user := newSandboxMac(t)
+	t.Chdir(t.TempDir())
+	user.run("sandbox", "pull", "nope.ipa", ".").expectExit(t, exitNotFound)
+	if left, _ := os.ReadDir("."); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+}
+
+func TestWrongSandboxUsageNeverReachesTheServer(t *testing.T) {
+	fake := newFakeAPI(t, nil)
+	for _, args := range [][]string{
+		{"exec"},
+		{"exec", ""},
+		{"exec", "--sandbox", "", "ls"},
+		{"exec", "--sandbox", "nope", "ls"},
+		{"exec", "--env", "NOPE", "ls"},
+		{"exec", "--env", "A B=c", "ls"},
+		{"exec", "--timeout", "-1s", "ls"},
+		{"exec", strings.Repeat("x", maxCommandBytes)},
+		{"push", "a"},
+		{"push", "a", ""},
+		{"push", "", "a"},
+		{"pull"},
+		{"pull", ""},
+		{"pull", "a", ""},
+		{"pull", "a", "b", "c"},
+		{"get", "nope"},
+		{"release", sandboxID, "--sandbox", sandboxID},
+		{"allocate", "--timeout", "2h"},
+		{"allocate", "--session", "nope"},
+	} {
+		if got := loggedIn(fake).run(append([]string{"sandbox"}, args...)...); got.exit != exitUsage {
+			t.Errorf("%.60q: exit = %d (%.200s)", args, got.exit, got.stderr)
+		}
+	}
+	if len(fake.requests) != 0 {
+		t.Fatalf("the API was called: %s", fake.routes())
+	}
+}
+
+func TestTheOnlySandboxIsTheDefault(t *testing.T) {
+	for name, tt := range map[string]struct {
+		sandboxes http.HandlerFunc
+		exit      int
+	}{
+		"none":     {sandboxList(), exitNotFound},
+		"several":  {sandboxList(sandboxJSON(sandboxID, "ready"), sandboxJSON(otherSandboxID, "ready")), exitUsage},
+		"starting": {sandboxList(sandboxJSON(sandboxID, "provisioning")), exitConflict},
+	} {
+		fake := newFakeAPI(t, map[string]http.HandlerFunc{"GET /api/v1/sandboxes": tt.sandboxes})
+		loggedIn(fake).run("sandbox", "exec", "true").expectExit(t, tt.exit)
+		if fake.requests[0].query != "mine=true" || len(fake.requests) != 1 {
+			t.Errorf("%s: requests %s, query %q", name, fake.routes(), fake.requests[0].query)
+		}
+	}
+}
+
+func TestReleaseASandbox(t *testing.T) {
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/sandboxes":             sandboxList(sandboxJSON(sandboxID, "ready")),
+		"POST " + sandboxRoute + "/release": respond(http.StatusAccepted, sandboxJSON(sandboxID, "released")),
+	})
+	loggedIn(fake).run("sandbox", "release").expectExit(t, exitOK)
+	loggedIn(fake).run("sandbox", "release", sandboxID).expectExit(t, exitOK)
+	loggedIn(fake).run("sandbox", "release", otherSandboxID).expectExit(t, exitNotFound)
+	if releases := strings.Count(fake.routes(), "/release"); releases != 2 {
+		t.Fatalf("requests: %s", fake.routes())
+	}
+}
+
+// sandboxAllocateAPI answers an allocation with each answer in turn, and each look at the
+// sandbox with each status in turn. The last one of both repeats.
+func sandboxAllocateAPI(t *testing.T, answers []http.HandlerFunc, statuses ...string) (*fakeAPI, terminal) {
+	t.Helper()
+	next := func(w http.ResponseWriter, r *http.Request) {
+		answers[0](w, r)
+		if len(answers) > 1 {
+			answers = answers[1:]
+		}
+	}
+	look := func(w http.ResponseWriter, r *http.Request) {
+		respond(http.StatusOK, sandboxJSON(sandboxID, statuses[0]))(w, r)
+		if len(statuses) > 1 {
+			statuses = statuses[1:]
+		}
+	}
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"POST /api/v1/sessions":                        respond(http.StatusCreated, `{"id":"`+sessionID+`"}`),
+		allocateSandboxPath:                            next,
+		"GET " + sandboxRoute:                          look,
+		"POST " + sandboxRoute + "/release":            respond(http.StatusAccepted, sandboxJSON(sandboxID, "released")),
+		"DELETE /api/v1/queued-allocations/" + queueID: respond(http.StatusNoContent, ""),
+		"GET /api/v1/sandboxes":                        sandboxList(sandboxJSON(sandboxID, "provisioning")),
+	})
+	return fake, loggedIn(fake)
+}
+
+func TestAllocateASandboxWaitsInLineAndUntilItIsReady(t *testing.T) {
+	fake, user := sandboxAllocateAPI(t, []http.HandlerFunc{
+		respond(http.StatusAccepted, queuedAnswer), respond(http.StatusCreated, sandboxJSON(sandboxID, "provisioning")),
+	}, "provisioning", "ready")
+	got := user.run("sandbox", "allocate", "--jq", ".id, .status, .sessionId")
+	got.expectExit(t, exitOK)
+	if want := sandboxID + "\nready\n" + sessionID + "\n"; got.stdout != want {
+		t.Fatalf("stdout = %q, want %q", got.stdout, want)
+	}
+	first, second := fake.requests[1].body, fake.requests[2].body
+	if first != `{"os":"macos","queue":{"expiresIn":900}}` || second != `{"os":"macos","queue":{"id":"`+queueID+`"}}` {
+		t.Fatalf("sent %s, then %s", first, second)
+	}
+}
+
+func TestAllocateASandboxGivesItBackWhenItGivesUp(t *testing.T) {
+	provisioning := respond(http.StatusCreated, sandboxJSON(sandboxID, "provisioning"))
+	for name, tt := range map[string]struct {
+		answer http.HandlerFunc
+		status string
+		exit   int
+	}{
+		"it takes too long":   {provisioning, "provisioning", exitTimeout},
+		"it fails":            {provisioning, "failed", exitFailure},
+		"the answer was lost": {respond(http.StatusBadGateway, ""), "provisioning", exitFailure},
+	} {
+		fake, user := sandboxAllocateAPI(t, []http.HandlerFunc{tt.answer}, tt.status)
+		user.run("sandbox", "allocate", "--timeout", "500ms").expectExit(t, tt.exit)
+		if !strings.HasSuffix(fake.routes(), "/release") {
+			t.Errorf("%s: requests: %s", name, fake.routes())
+		}
+	}
+
+	fake, user := sandboxAllocateAPI(t, []http.HandlerFunc{respond(http.StatusAccepted, queuedAnswer)}, "ready")
+	user.run("sandbox", "allocate", "--timeout", "500ms").expectExit(t, exitTimeout)
+	expectContains(t, fake.routes(), "DELETE /api/v1/queued-allocations/"+queueID)
+}
+
+func TestARefusedSandboxLooksForNothing(t *testing.T) {
+	for code, tt := range map[string]struct{ status, exit int }{
+		"sandboxes_not_available": {http.StatusBadRequest, exitFailure},
+		"plan_required":           {http.StatusForbidden, exitLimit},
+		"sandbox_limit_reached":   {http.StatusTooManyRequests, exitLimit},
+		"no_sandbox_available":    {http.StatusServiceUnavailable, exitConflict},
+	} {
+		refusal := respond(tt.status, `{"error":{"code":"`+code+`","message":"no"}}`)
+		fake, user := sandboxAllocateAPI(t, []http.HandlerFunc{refusal}, "ready")
+		got := user.run("sandbox", "allocate", "--no-wait")
+		got.expectExit(t, tt.exit)
+		expectContains(t, got.stderr, `"hint":`)
+		if len(fake.requests) != 2 {
+			t.Errorf("%s: requests: %s", code, fake.routes())
+		}
+	}
+}
+
+func TestACopyThatChangedMeanwhileIsNotKept(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	t.Chdir(t.TempDir())
+	source := filepath.Join(mac.home, "build.log")
+	if err := os.WriteFile(source, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	mac.onRequest = func(route string) {
+		// After the size and the checksum were taken, and before the bytes are.
+		if route == "POST /rpc" {
+			if calls++; calls == 2 {
+				if err := os.WriteFile(source, []byte("other"), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+	got := user.run("sandbox", "pull", "build.log")
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, "does not match")
+	if left, _ := os.ReadDir("."); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+}

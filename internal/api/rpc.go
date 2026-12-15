@@ -74,6 +74,8 @@ func (e *rpcError) asError() *Error {
 // rpcCodeName names the codes of mobilefleet-server/pkg/jsonrpc a script may want to match.
 func rpcCodeName(code int) string {
 	switch code {
+	case -32000:
+		return "server_error"
 	case -32601:
 		return "method_not_found"
 	case -32602:
