@@ -226,6 +226,8 @@ type job struct {
 	errRead int64
 	// finished is set once the exit code is known: what is left is reading the output.
 	finished bool
+	// mayHaveStarted is set when a call that starts the command got no answer: it may have.
+	mayHaveStarted bool
 	// errMidLine is set while what went to stderr does not end a line.
 	errMidLine bool
 }
@@ -294,6 +296,7 @@ func (j *job) follow(running, parent context.Context, script string) (int, error
 	for failed := 0; ; {
 		state, err := j.look(ctx, start)
 		if err != nil {
+			j.noteFailure(start, err)
 			if failed++; failed >= maxFailedPolls || !j.worthRepeating(ctx, start, err) {
 				return 0, j.explain(ctx, start, err)
 			}
@@ -322,6 +325,11 @@ func (j *job) follow(running, parent context.Context, script string) (int, error
 	}
 }
 
+// noteFailure remembers a call that may have started the command without saying so.
+func (j *job) noteFailure(start string, err error) {
+	j.mayHaveStarted = j.mayHaveStarted || start != "" && isTransient(err)
+}
+
 // worthRepeating reports whether a failed look may work the next time. Until the command has
 // started (start is not empty) a refusal is the answer. What the sandbox says about the job
 // itself it would say again.
@@ -336,7 +344,7 @@ func (j *job) explain(ctx context.Context, start string, err error) error {
 	switch _, refused := errors.AsType[*api.Error](err); {
 	case ctx.Err() != nil, errors.Is(err, errNotStarted), errors.Is(err, errJobGone), errors.Is(err, errNoExitCode):
 		return err
-	case start != "" && refused && !isTransient(err):
+	case start != "" && refused && !isTransient(err) && !j.mayHaveStarted:
 		// The server does not say why it refuses a sandbox that is not the caller's.
 		return withHint(err, hintListSandboxes)
 	case j.finished:
@@ -389,8 +397,8 @@ func (j *job) dir() string { return j.env.jobFolder() + "/mobilenext-exec-" + j.
 // an unwritable /tmp leaves a folder, or nothing, and look reports that.
 //
 // The command gets a process group of its own (set -m), so that all of it can be stopped. It
-// is read with "." in a subshell, so it has the PATH that the server sets up for the call, and
-// an exit in it does not skip writing down the exit code.
+// runs in a bash of its own, the one of the call, so $$ is its own and the variables here are
+// not, and it has the PATH that the server sets up for the call.
 func (j *job) startScript(script string) string {
 	encoded := base64.StdEncoding.EncodeToString([]byte(script))
 	written := `[ "$(wc -c < "$d/cmd")" -eq ` + strconv.Itoa(len(script)) + ` ]`
@@ -399,7 +407,7 @@ if printf %s '` + encoded + `' | ` + decodeBase64 + ` > "$d/cmd" && ` + written 
 set -m
 ( set +m; trap '' HUP; i=0
 until [ -f "$d/pid" ]; do i=$((i+1)); [ $i -le 500 ] || exit 1; sleep 0.01; done
-( . "$d/cmd" ); echo $? > "$d/exit.new" && mv "$d/exit.new" "$d/exit" ) > "$d/out" 2> "$d/err" < /dev/null &
+"${BASH:-bash}" "$d/cmd"; echo $? > "$d/exit.new" && mv "$d/exit.new" "$d/exit" ) > "$d/out" 2> "$d/err" < /dev/null &
 p=$!
 set +m
 { echo $p > "$d/pid.new" && mv "$d/pid.new" "$d/pid"; } 2>/dev/null || kill -KILL -- -$p 2>/dev/null

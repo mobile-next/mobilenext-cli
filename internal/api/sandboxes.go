@@ -57,13 +57,17 @@ func sandboxPath(sessionID, id string) string {
 // ListSandboxes returns the organization's running and starting sandboxes, or only the
 // caller's.
 func (c *Client) ListSandboxes(ctx context.Context, mine bool) ([]Sandbox, error) {
-	query := url.Values{}
-	setTrue(query, "mine", mine)
-	page, err := getPage[Sandbox](ctx, c, "/api/v1/sandboxes", query)
+	// One sandbox is the default, so all of them have to be seen.
+	all, err := FetchAll(ctx, PageRequest{}, func(ctx context.Context, request PageRequest) (*Page[Sandbox], error) {
+		query := url.Values{}
+		request.apply(query)
+		setTrue(query, "mine", mine)
+		return getPage[Sandbox](ctx, c, "/api/v1/sandboxes", query)
+	})
 	if err != nil {
 		return nil, err
 	}
-	return page.Data, nil
+	return all.Data, nil
 }
 
 // AllocateSandbox asks for a sandbox in a session. A queued request is repeated with its id

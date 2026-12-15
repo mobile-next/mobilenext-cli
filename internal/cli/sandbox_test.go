@@ -521,9 +521,9 @@ func TestExecThatCannotWriteDownItsExitCodeSaysSo(t *testing.T) {
 			_ = os.Chmod(job, 0o700)
 		}
 	})
-	// $d is the command's folder: a full disk is what makes writing there fail. The pause lets
-	// the job be started in full first.
-	got := user.run("sandbox", "exec", `sleep 0.5; chmod 500 "$d"`)
+	// A full disk is what makes writing in the command's folder fail. The pause lets the job
+	// be started in full first.
+	got := user.run("sandbox", "exec", "--env", "ROOT="+root, `sleep 0.5; chmod 500 "$ROOT"/mobilenext-exec-*`)
 	got.expectExit(t, exitFailure)
 	expectContains(t, got.stderr, "without writing down its exit code")
 }
@@ -859,7 +859,7 @@ func TestExecPassesOnTheOutputOfACommandThatEndedInTimeToASlowReader(t *testing.
 func TestExecDoesNotTakeUnreadableOutputForTheEnd(t *testing.T) {
 	_, user := newSandboxMac(t)
 	user.jobRoot = t.TempDir()
-	got := user.run("sandbox", "exec", `echo hi; sleep 0.3; chmod 000 "$d/out"`)
+	got := user.run("sandbox", "exec", "--env", "ROOT="+user.jobRoot, `echo hi; sleep 0.3; chmod 000 "$ROOT"/mobilenext-exec-*/out`)
 	got.expectExit(t, exitFailure)
 	expectContains(t, got.stderr, "could not read the command's output")
 }
@@ -877,7 +877,8 @@ func TestExecRemovesTheFilesOfAnEndedCommandWhoseOutputCannotBeWritten(t *testin
 
 func TestExecRunsTheCommandOnlyOnceItCanBeStopped(t *testing.T) {
 	_, user := newSandboxMac(t)
-	got := user.run("sandbox", "exec", `[ -f "$d/pid" ] && echo the pid is known`)
+	user.jobRoot = t.TempDir()
+	got := user.run("sandbox", "exec", "--env", "ROOT="+user.jobRoot, `[ -f "$ROOT"/mobilenext-exec-*/pid ] && echo the pid is known`)
 	got.expectExit(t, exitOK)
 	if got.stdout != "the pid is known\n" {
 		t.Fatalf("stdout = %q", got.stdout)
@@ -906,5 +907,43 @@ func TestPullOfAFileNamedLikeStdout(t *testing.T) {
 	}
 	if got := user.run("sandbox", "pull", "./-", "-"); got.stdout != "data" {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %s", got.exit, got.stdout, got.stderr)
+	}
+}
+
+func TestExecRunsTheCommandInABashOfItsOwn(t *testing.T) {
+	_, user := newSandboxMac(t)
+	user.jobRoot = t.TempDir()
+	got := user.run("sandbox", "exec", "--env", "ROOT="+user.jobRoot,
+		`[ "$$" = "$(cat "$ROOT"/mobilenext-exec-*/pid)" ] && echo shared; echo "[$d$i$p]"`)
+	got.expectExit(t, exitOK)
+	if got.stdout != "[]\n" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+}
+
+func TestExecWhoseStartWasLostIsNotCalledRefused(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	user.jobRoot = t.TempDir()
+	// The command starts, the answer is lost, and the next call is refused.
+	mac.dropAnswers.Store(1)
+	mac.onSecondCall(func() { mac.refuse.Store(true) })
+	got := user.run("sandbox", "exec", "--json", "sleep 1")
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, "may still be running")
+}
+
+func TestTheOnlySandboxIsFoundOnEveryPage(t *testing.T) {
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/sandboxes": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("cursor") == "" {
+				respond(http.StatusOK, `{"object":"list","data":[`+sandboxJSON(sandboxID, "ready")+`],"nextCursor":"next"}`)(w, r)
+				return
+			}
+			respond(http.StatusOK, `{"object":"list","data":[`+sandboxJSON(otherSandboxID, "ready")+`]}`)(w, r)
+		},
+	})
+	loggedIn(fake).run("sandbox", "release").expectExit(t, exitUsage)
+	if len(fake.requests) != 2 || fake.requests[1].query != "cursor=next&mine=true" {
+		t.Fatalf("requests: %s, query %q", fake.routes(), fake.requests[len(fake.requests)-1].query)
 	}
 }
