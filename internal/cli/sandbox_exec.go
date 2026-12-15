@@ -249,32 +249,39 @@ func (j *job) run(ctx context.Context, script string, timeout time.Duration) (in
 		j.cleanUp(ctx)
 		return exitCode, nil
 	}
+	// The sandbox comes first: writing to stderr can wait on a reader that does not read.
+	unsure, err := j.settle(ctx, running, timeout, err)
 	// The CLI's own words start on a line of their own.
 	if j.errMidLine {
-		_, _ = io.WriteString(j.stderr, "\n")
+		wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		_ = write(wait, j.stderr, []byte("\n"))
 	}
-	if j.finished {
-		return 0, err
+	if unsure {
+		j.env.notify("Warning: could not confirm that the command was stopped in the sandbox.")
 	}
-	if running.Err() == nil {
-		// The command would run on without anyone reading its output.
-		if errors.Is(err, errWriteOutput) && !j.stop(ctx) {
-			j.env.notify("Warning: could not confirm that the command was stopped in the sandbox.")
-		}
-		return 0, err
+	return 0, err
+}
+
+// settle deals with a command that the CLI stopped following because of err: it removes the
+// files of one that ended, and stops one that would run on without anyone listening. It
+// returns whether a stop could not be confirmed, and the error to report.
+func (j *job) settle(ctx, running context.Context, timeout time.Duration, err error) (bool, error) {
+	switch {
+	case j.finished:
+		j.cleanUp(ctx)
+		return false, err
+	case running.Err() == nil && !errors.Is(err, errWriteOutput):
+		return false, err
 	}
-	// The command would run on without anyone listening.
 	stopped := j.stop(ctx)
 	switch {
-	case ctx.Err() != nil:
-		if !stopped {
-			j.env.notify("Warning: could not confirm that the command was stopped in the sandbox.")
-		}
-		return 0, err
+	case running.Err() == nil || ctx.Err() != nil:
+		return !stopped, err
 	case !stopped:
-		return 0, fmt.Errorf("%w (%s)", errStopUnsure, timeout)
+		return false, fmt.Errorf("%w (%s)", errStopUnsure, timeout)
 	default:
-		return 0, fmt.Errorf("%w (%s)", errExecTimeout, timeout)
+		return false, fmt.Errorf("%w (%s)", errExecTimeout, timeout)
 	}
 }
 
@@ -295,11 +302,12 @@ func (j *job) follow(running, parent context.Context, script string) (int, error
 		}
 		failed, start = 0, ""
 
-		if err := j.pass(ctx, state); err != nil {
-			return 0, err
-		}
+		// Once the command ended, its timeout no longer applies, also to passing on output.
 		if state.exit != "" {
 			j.finished, ctx = true, parent
+		}
+		if err := j.pass(ctx, state); err != nil {
+			return 0, err
 		}
 		// A full chunk means there may be more to fetch.
 		if state.exit != "" && len(state.out) < outputChunk && len(state.err) < outputChunk {
@@ -414,8 +422,10 @@ if [ -z "$x" ] && ! kill -0 "$(cat "$d/pid")" 2>/dev/null; then
 x=$(cat "$d/exit" 2>/dev/null)
 [ -n "$x" ] || { reply noexit "" "" ""; exit 0; }
 fi
-part() { tail -c +$(($2+1)) "$1" | head -c %d | base64 | tr -d '\n'; }
-reply ok "$x" "$(part "$d/out" $o)" "$(part "$d/err" $e)"
+part() { /usr/bin/perl -MMIME::Base64 -e 'my ($f, $data); open($f, "<", $ARGV[0]) or exit 1;
+seek($f, $ARGV[1], 0) or exit 1; defined(read($f, $data, $ARGV[2])) or exit 1; print encode_base64($data, "")' "$1" "$2" %d; }
+po=$(part "$d/out" $o) && pe=$(part "$d/err" $e) || { reply unreadable "" "" ""; exit 0; }
+reply ok "$x" "$po" "$pe"
 `, shellQuote(j.dir()), start, j.outRead, j.errRead, pollTicks, outputChunk)
 
 	const fields = 4
@@ -430,6 +440,8 @@ reply ok "$x" "$(part "$d/out" $o)" "$(part "$d/err" $e)"
 		return nil, errJobGone
 	case reply[0] == "noexit":
 		return nil, errNoExitCode
+	case reply[0] == "unreadable":
+		return nil, fmt.Errorf("%w: could not read the command's output there", errScript)
 	case reply[0] != "ok":
 		return nil, fmt.Errorf("%w: %q", errScript, reply[0])
 	}

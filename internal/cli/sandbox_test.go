@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -783,5 +784,86 @@ func TestASandboxWithoutASessionIsNotReleasedFromHere(t *testing.T) {
 	expectContains(t, got.stderr, "belongs to a chat")
 	if len(fake.requests) != 1 {
 		t.Fatalf("requests: %s", fake.routes())
+	}
+}
+
+// stuckAfter writes text until it ended with a partial line, then stops reading.
+type stuckAfter struct {
+	release chan struct{}
+	mu      *sync.Mutex
+	text    *bytes.Buffer
+}
+
+func (s stuckAfter) Write(data []byte) (int, error) {
+	s.mu.Lock()
+	partial := s.text.Len() > 0 && !bytes.HasSuffix(s.text.Bytes(), []byte("\n"))
+	if !partial {
+		s.text.Write(data)
+	}
+	s.mu.Unlock()
+	if partial {
+		<-s.release
+	}
+	return len(data), nil
+}
+
+func TestExecStopsTheCommandBeforeWritingToAStuckStderr(t *testing.T) {
+	mac, user := newSandboxMac(t)
+	errOut := stuckAfter{release: make(chan struct{}), mu: &sync.Mutex{}, text: &bytes.Buffer{}}
+	user.errOut = errOut
+	done := make(chan result, 1)
+	go func() { done <- user.run("sandbox", "exec", "--timeout", "1s", "printf progress >&2; "+heartbeat) }()
+	// The stop comes first, so the heartbeat ends while stderr is still stuck.
+	beat := filepath.Join(mac.home, "beat")
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		info, err := os.Stat(beat)
+		if err == nil && time.Since(info.ModTime()) > time.Second {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(errOut.release)
+			<-done
+			t.Fatal("the command still runs while stderr is stuck")
+		}
+	}
+	close(errOut.release)
+	(<-done).expectExit(t, exitTimeout)
+}
+
+// slowReader takes a while for each write.
+type slowReader struct{ text *bytes.Buffer }
+
+func (s slowReader) Write(data []byte) (int, error) {
+	time.Sleep(1500 * time.Millisecond)
+	return s.text.Write(data)
+}
+
+func TestExecPassesOnTheOutputOfACommandThatEndedInTimeToASlowReader(t *testing.T) {
+	_, user := newSandboxMac(t)
+	out := slowReader{text: &bytes.Buffer{}}
+	user.out = out
+	// The pause makes the first look find the command ended.
+	user.run("sandbox", "exec", "--timeout", "1s", "sleep 0.1; echo done").expectExit(t, exitOK)
+	if out.text.String() != "done\n" {
+		t.Fatalf("stdout = %q", out.text.String())
+	}
+}
+
+func TestExecDoesNotTakeUnreadableOutputForTheEnd(t *testing.T) {
+	_, user := newSandboxMac(t)
+	user.jobRoot = t.TempDir()
+	got := user.run("sandbox", "exec", `echo hi; sleep 0.3; chmod 000 "$d/out"`)
+	got.expectExit(t, exitFailure)
+	expectContains(t, got.stderr, "could not read the command's output")
+}
+
+func TestExecRemovesTheFilesOfAnEndedCommandWhoseOutputCannotBeWritten(t *testing.T) {
+	_, user := newSandboxMac(t)
+	root := t.TempDir()
+	user.jobRoot, user.out = root, brokenPipe{}
+	// The pause makes the first look find the command ended.
+	user.run("sandbox", "exec", "--env", "SECRET=1", "sleep 0.1; seq 1 120000").expectExit(t, exitFailure)
+	if left, _ := os.ReadDir(root); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
 	}
 }

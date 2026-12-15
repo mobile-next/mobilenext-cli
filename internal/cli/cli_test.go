@@ -91,8 +91,8 @@ type terminal struct {
 	// jobRoot and copyLimit replace those of the CLI when set.
 	jobRoot   string
 	copyLimit int64
-	// out, when set, takes stdout instead.
-	out io.Writer
+	// out and errOut, when set, take stdout and stderr instead.
+	out, errOut io.Writer
 }
 
 type result struct {
@@ -118,8 +118,12 @@ func (tt terminal) runContext(ctx context.Context, args ...string) result {
 	if tt.out != nil {
 		out = tt.out
 	}
+	var errOut io.Writer = &stderr
+	if tt.errOut != nil {
+		errOut = tt.errOut
+	}
 	exit := Run(ctx, Streams{
-		In: strings.NewReader(tt.stdin), Out: out, Err: &stderr,
+		In: strings.NewReader(tt.stdin), Out: out, Err: errOut,
 		InTerminal: tt.interactive, OutTerminal: tt.interactive, ErrTerminal: tt.interactive,
 		Getenv: func(name string) string { return tt.env[name] },
 
