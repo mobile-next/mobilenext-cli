@@ -165,10 +165,10 @@ func TestExecBringsBackMoreOutputThanOneCallCarries(t *testing.T) {
 
 func TestExecShowsOutputWhileTheCommandRuns(t *testing.T) {
 	mac, user := newSandboxMac(t)
-	looks := 0
+	var looks atomic.Int32
 	mac.onRequest = func(route string) {
 		// The command only ends after the CLI came back for more, so with the first output.
-		if looks++; route == "POST /rpc" && looks > 2 {
+		if look := looks.Add(1); route == "POST /rpc" && look > 2 {
 			if err := os.WriteFile(filepath.Join(mac.home, "go"), nil, 0o600); err != nil {
 				t.Error(err)
 			}
@@ -293,10 +293,10 @@ func TestACopySurvivesLostAnswers(t *testing.T) {
 	mac, user := newSandboxMac(t)
 	path := writeApp(t, "shop.ipa")
 	// The first call makes the folder, and is not repeated.
-	calls := 0
+	var calls atomic.Int32
 	mac.onRequest = func(route string) {
 		if route == "POST /rpc" {
-			if calls++; calls == 2 {
+			if calls.Add(1) == 2 {
 				mac.dropAnswers.Store(1)
 			}
 		}
@@ -468,11 +468,11 @@ func TestACopyThatChangedMeanwhileIsNotKept(t *testing.T) {
 	if err := os.WriteFile(source, []byte("first"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	calls := 0
+	var calls atomic.Int32
 	mac.onRequest = func(route string) {
 		// After the size and the checksum were taken, and before the bytes are.
 		if route == "POST /rpc" {
-			if calls++; calls == 2 {
+			if calls.Add(1) == 2 {
 				if err := os.WriteFile(source, []byte("other"), 0o600); err != nil {
 					t.Error(err)
 				}
@@ -594,10 +594,10 @@ func TestOnlyAPlainNameIsAFileNameHere(t *testing.T) {
 
 // onSecondCall runs then on the second call to the sandbox, the first after a command started.
 func (m *sandboxMac) onSecondCall(then func()) {
-	calls := 0
+	var calls atomic.Int32
 	m.onRequest = func(route string) {
 		if route == "POST /rpc" {
-			if calls++; calls == 2 {
+			if calls.Add(1) == 2 {
 				then()
 			}
 		}
