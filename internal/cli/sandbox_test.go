@@ -512,9 +512,7 @@ func TestExecLeavesNothingBehind(t *testing.T) {
 	user.run("sandbox", "exec", "--env", "SECRET=1", "echo out; exit 3").expectExit(t, 3)
 	user.run("sandbox", "exec", "--timeout", "1s", heartbeat).expectExit(t, exitTimeout)
 	expectStopped(t, mac.home)
-	if left, _ := os.ReadDir(root); len(left) != 0 {
-		t.Fatalf("left behind: %v", left)
-	}
+	expectNoJobFiles(t, root)
 }
 
 func TestExecThatCannotWriteDownItsExitCodeSaysSo(t *testing.T) {
@@ -876,9 +874,7 @@ func TestExecRemovesTheFilesOfAnEndedCommandWhoseOutputCannotBeWritten(t *testin
 	user.jobRoot, user.out = root, brokenPipe{}
 	// The pause makes the first look find the command ended.
 	user.run("sandbox", "exec", "--env", "SECRET=1", "sleep 0.1; seq 1 120000").expectExit(t, exitFailure)
-	if left, _ := os.ReadDir(root); len(left) != 0 {
-		t.Fatalf("left behind: %v", left)
-	}
+	expectNoJobFiles(t, root)
 }
 
 func TestExecRunsTheCommandOnlyOnceItCanBeStopped(t *testing.T) {
@@ -977,9 +973,7 @@ func TestExecRemovesTheFilesOfAnEndedCommandWhoseOutputCannotBeRead(t *testing.T
 	got := user.run("sandbox", "exec", "--env", "ROOT="+root, `echo hi; chmod 000 "$ROOT"/mobilenext-exec-*/out`)
 	got.expectExit(t, exitFailure)
 	expectContains(t, got.stderr, "not all of its output")
-	if left, _ := os.ReadDir(root); len(left) != 0 {
-		t.Fatalf("left behind: %v", left)
-	}
+	expectNoJobFiles(t, root)
 }
 
 func TestExecWithAnExpiredTokenSaysToLogIn(t *testing.T) {
@@ -990,5 +984,19 @@ func TestExecWithAnExpiredTokenSaysToLogIn(t *testing.T) {
 	expectContains(t, got.stderr, "MOBILENEXT_TOKEN")
 	if strings.Contains(got.stderr, "sandbox list") {
 		t.Fatalf("stderr = %s", got.stderr)
+	}
+}
+
+// expectNoJobFiles checks that only the empty folders of commands are left in root.
+func expectNoJobFiles(t *testing.T, root string) {
+	t.Helper()
+	jobs, _ := os.ReadDir(root)
+	if len(jobs) == 0 {
+		t.Fatal("no folder is left to keep a late start from running the command again")
+	}
+	for _, job := range jobs {
+		if left, _ := os.ReadDir(filepath.Join(root, job.Name())); !job.IsDir() || len(left) != 0 {
+			t.Fatalf("left behind in %s: %v", job.Name(), left)
+		}
 	}
 }

@@ -57,6 +57,7 @@ var (
 	errLostOutput   = errors.New("lost contact with the sandbox; the command ended, but not all of its output came back")
 	errNotStarted   = errors.New("could not start the command in the sandbox; its disk may be full")
 	errJobGone      = errors.New("the command's files in the sandbox are gone, with its output and exit code")
+	errJobStarting  = errors.New("an earlier call that starts the command has not finished")
 	errNoExitCode   = errors.New("the command ended without writing down its exit code; the sandbox's disk may be full")
 )
 
@@ -398,7 +399,8 @@ func (j *job) dir() string { return j.env.jobFolder() + "/mobilenext-exec-" + j.
 
 // startScript starts the command, unless an earlier call with the same id did. The pid file is
 // written last, and the command waits for it, so a job without one never ran: a full disk or
-// an unwritable /tmp leaves a folder, or nothing, and look reports that.
+// an unwritable /tmp leaves nothing, and look reports that. A folder without one is a start
+// that an earlier call, whose answer was lost, has not finished: this call waits for it a while.
 //
 // The command gets a process group of its own (set -m), so that all of it can be stopped. It
 // runs in a bash of its own, the one of the call, so $$ is its own and the variables here are
@@ -417,7 +419,10 @@ set +m
 { echo $p > "$d/pid.new" && mv "$d/pid.new" "$d/pid"; } 2>/dev/null || kill -KILL -- -$p 2>/dev/null
 fi
 [ -f "$d/pid" ] || rm -rf "$d"
+else
+i=0; while [ -d "$d" ] && [ ! -f "$d/pid" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
 fi
+[ -d "$d" ] && [ ! -f "$d/pid" ] && { reply starting "" "" ""; exit 0; }
 `
 }
 
@@ -455,7 +460,11 @@ reply ok "$x" "$po" "$pe"
 	case reply[0] == "nofiles":
 		return nil, errJobGone
 	case reply[0] == "noexit":
+		// Nothing of the command is left to wait for, so its files can go.
+		j.finished = true
 		return nil, errNoExitCode
+	case reply[0] == "starting":
+		return nil, errJobStarting
 	case reply[0] == "unreadable":
 		// Its exit code says whether the command ended, and so whether to remove its files.
 		j.finished = j.finished || reply[1] != ""
@@ -494,19 +503,20 @@ kill -KILL -- -$p 2>/dev/null
 [ -f "$d/exit" ] || echo 130 > "$d/exit"
 i=0; while [ $i -lt 20 ] && kill -0 -- -$p 2>/dev/null; do sleep 0.1; i=$((i+1)); done
 kill -0 -- -$p 2>/dev/null && exit 1
-rm -rf "$d"
+rm -rf -- "$d"/*
 reply stopped
 `, 1)
 	return err == nil
 }
 
 // cleanUp removes the files of a command whose output has all been read: they hold its
-// output, and the values of --env. Whatever is left is in the way of nothing, so a failure is
-// not worth a word.
+// output, and the values of --env. The empty folder stays, so that a call to start it that
+// arrives late finds it there and does not run the command again. Whatever is left is in the
+// way of nothing, so a failure is not worth a word.
 func (j *job) cleanUp(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()
-	_, _ = j.shell.Run(ctx, "rm -rf -- "+shellQuote(j.dir()))
+	_, _ = j.shell.Run(ctx, "rm -rf -- "+shellQuote(j.dir())+"/*")
 }
 
 // runScript runs a short script that ends with reply, a function that sends back values. They
