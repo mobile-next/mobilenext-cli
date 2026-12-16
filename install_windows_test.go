@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,10 @@ func buildProgram(t *testing.T, version string) string {
 // installPS1 runs install.ps1 as the README says to, with both PowerShells.
 func installPS1(t *testing.T, shell, releases, dir string, env ...string) (string, error) {
 	t.Helper()
+	// Windows itself only comes with the first of the two.
+	if _, err := exec.LookPath(shell); err != nil && os.Getenv("GITHUB_ACTIONS") == "" {
+		t.Skipf("there is no %s", shell)
+	}
 	cmd := exec.Command(shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm "+releases+"/install.ps1 | iex")
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(), "MOBILENEXT_RELEASES_URL="+releases, "MOBILENEXT_INSTALL_DIR="+dir, "MOBILENEXT_NO_MODIFY_PATH=1")
@@ -147,12 +152,15 @@ func TestInstallOnWindowsAddsToThePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = key.Close() }()
 	before, _, err := key.GetStringValue("Path")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = key.SetExpandStringValue("Path", before) })
+	t.Cleanup(func() {
+		if err := errors.Join(key.SetExpandStringValue("Path", before), key.Close()); err != nil {
+			t.Errorf("the PATH is not what it was: %v", err)
+		}
+	})
 	const variable = `%USERPROFILE%\of-the-user`
 	if err := key.SetExpandStringValue("Path", variable); err != nil {
 		t.Fatal(err)
@@ -161,13 +169,30 @@ func TestInstallOnWindowsAddsToThePath(t *testing.T) {
 	releases := release{checksums: listed, program: buildProgram(t, "1.2.3")}.serve(t)
 	dir := t.TempDir()
 	for _, shell := range []string{"powershell", "pwsh", "powershell"} {
-		if output, err := installPS1(t, shell, releases, dir, "MOBILENEXT_NO_MODIFY_PATH="); err != nil {
+		output, err := installPS1(t, shell, releases, dir, "MOBILENEXT_NO_MODIFY_PATH=")
+		if err != nil {
 			t.Fatalf("%v\n%s", err, output)
 		}
 		got, kind, err := key.GetStringValue("Path")
 		if err != nil || got != dir+";"+variable || kind != registry.EXPAND_SZ {
 			t.Fatalf("%s: path = %q, kind = %d, err = %v", shell, got, kind, err)
 		}
+		if strings.Contains(output, "Warning") {
+			t.Errorf("%s: %s", shell, output)
+		}
+	}
+
+	// Another one in front of it.
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "mobilenext.exe"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := key.SetExpandStringValue("Path", other+";"+dir); err != nil {
+		t.Fatal(err)
+	}
+	output, err := installPS1(t, "powershell", releases, dir, "MOBILENEXT_NO_MODIFY_PATH=")
+	if err != nil || !strings.Contains(output, "Warning: "+other+`\mobilenext.exe comes first`) {
+		t.Errorf("err = %v\n%s", err, output)
 	}
 }
 
@@ -175,7 +200,8 @@ func TestInstallOnWindowsAddsToThePath(t *testing.T) {
 func TestInstallOnWindowsLeavesTheSessionAlone(t *testing.T) {
 	releases := release{checksums: listed, program: buildProgram(t, "1.2.3")}.serve(t)
 	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-		"irm "+releases+"/install.ps1 | iex; \"after: $ErrorActionPreference [$version] [$dir]\"")
+		"[Net.ServicePointManager]::SecurityProtocol = 'Tls11'; irm "+releases+"/install.ps1 | iex; "+
+			"\"after: $ErrorActionPreference [$version] [$dir] $([Net.ServicePointManager]::SecurityProtocol)\"")
 	cmd.Env = append(os.Environ(), "MOBILENEXT_RELEASES_URL="+releases, "MOBILENEXT_INSTALL_DIR="+t.TempDir(), "MOBILENEXT_NO_MODIFY_PATH=1")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -185,7 +211,7 @@ func TestInstallOnWindowsLeavesTheSessionAlone(t *testing.T) {
 	for lines := bufio.NewScanner(strings.NewReader(string(output))); lines.Scan(); {
 		last = lines.Text()
 	}
-	if last != "after: Continue [] []" {
+	if last != "after: Continue [] [] Tls11" {
 		t.Errorf("last line = %q", last)
 	}
 }
