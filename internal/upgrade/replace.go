@@ -77,13 +77,14 @@ func swap(staged, path, goos string) error {
 	// Windows does not replace or delete a program that runs, but it does rename one. The old
 	// one is then deleted by the next upgrade.
 	dir := filepath.Dir(path)
+	old := filepath.Join(dir, oldPrefix+rand.Text()+filepath.Ext(path))
 	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), oldPrefix) {
+		// The whole name has to be one that is made below.
+		if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), oldPrefix) && len(entry.Name()) == len(filepath.Base(old)) {
 			_ = os.Remove(filepath.Join(dir, entry.Name()))
 		}
 	}
-	old := filepath.Join(dir, oldPrefix+rand.Text()+filepath.Ext(path))
 	if err := os.Rename(path, old); err != nil {
 		return err //nolint:wrapcheck // Wrapped by the caller.
 	}

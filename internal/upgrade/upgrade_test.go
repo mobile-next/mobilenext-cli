@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -81,7 +82,7 @@ func TestSwap(t *testing.T) {
 		// A backup of the user's own, and for Windows what an earlier upgrade could not delete.
 		files := map[string]string{"mobilenext": "old", "staged": "new", "mobilenext.old": "backup"}
 		if goos == windows {
-			files[oldPrefix+"1"] = "older"
+			files[oldPrefix+rand.Text()] = "older"
 		}
 		for name, content := range files {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
