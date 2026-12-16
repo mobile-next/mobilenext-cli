@@ -53,7 +53,8 @@ func TestEveryCommandNamedInTheSourceExists(t *testing.T) {
 		}
 		for _, match := range named.FindAllStringSubmatch(string(content), -1) {
 			found++
-			checkCommand(t, source, strings.Fields(match[1]))
+			// "help topic" is checked as the topic.
+			checkCommand(t, source, strings.Fields(strings.TrimPrefix(match[1], "help ")))
 		}
 	}
 	if found == 0 {
@@ -94,6 +95,24 @@ func TestTheFullReferenceCoversEveryCommandOnce(t *testing.T) {
 	index := terminal{}.run("docs")
 	expectContains(t, index.stdout, "- `mobilenext device io tap <x,y | @ref>`: Tap once\n")
 	terminal{}.run("docs", "--json").expectExit(t, exitUsage)
+}
+
+func TestTheExitCodesHaveAHelpTopicOfTheirOwn(t *testing.T) {
+	const aCode = "130  interrupted"
+	for _, line := range []string{"help exit-codes", "exit-codes --help"} {
+		got := terminal{}.run(strings.Fields(line)...)
+		got.expectExit(t, exitOK)
+		expectContains(t, got.stdout, aCode)
+	}
+
+	root := terminal{}.run("--help")
+	expectContains(t, root.stdout, "mobilenext help exit-codes")
+	if strings.Contains(root.stdout, aCode) {
+		t.Errorf("the help still lists them:\n%s", root.stdout)
+	}
+	if index := (terminal{}).run("docs"); strings.Contains(index.stdout, "exit-codes`:") {
+		t.Errorf("a topic is listed as a command:\n%s", index.stdout)
+	}
 }
 
 func TestErrorsSayWhatToDoNext(t *testing.T) {

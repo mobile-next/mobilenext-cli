@@ -74,7 +74,7 @@ Output is JSON when piped, or with `--json`, and `--jq` filters it. The exceptio
 the bytes of a file. `sandbox exec` passes on the output and the exit code of the command. Errors are then JSON on
 stderr: `{"error":{"code","message","hint"}}`, where `hint` says what to run next.
 The error is the last line; a warning can come before it, and progress is only shown in a
-terminal. `mobilenext --help` lists the exit codes, and `mobilenext docs --full` prints the whole
+terminal. `mobilenext help exit-codes` lists the exit codes, and `mobilenext docs --full` prints the whole
 reference on one page.
 
 ```sh
