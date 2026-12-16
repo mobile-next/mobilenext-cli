@@ -1,10 +1,10 @@
 # Installs the Mobile Next command line on Windows:
 #
-#   irm https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.ps1 | iex
+#   irm https://mobilenext.ai/install.ps1 | iex
 #
 # Or from another shell, where a new terminal is needed before it is in PATH:
 #
-#   powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.ps1 | iex"
+#   powershell -ExecutionPolicy Bypass -Command "irm https://mobilenext.ai/install.ps1 | iex"
 #
 # Environment:
 #   MOBILENEXT_VERSION         version to install, such as 1.2.3 (default: the latest)

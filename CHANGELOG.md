@@ -1,6 +1,12 @@
+## [1.0.0](https://github.com/mobile-next/mobilenext-cli/releases/tag/v1.0.0) (2026-12-16)
+* Feat: an install script for Windows: `irm https://mobilenext.ai/install.ps1 | iex` ([#9](https://github.com/mobile-next/mobilenext-cli/pull/9))
+* Feat: the install script for macOS and Linux has a short address too: `curl -fsSL https://mobilenext.ai/install.sh | sh`
+* Feat: `auth login` and `auth status` name the organization, with its id in brackets. The JSON has `user.organizationName` ([#12](https://github.com/mobile-next/mobilenext-cli/pull/12))
+* Feat: `mobilenext help exit-codes` lists the exit codes, which `mobilenext --help` no longer does ([#11](https://github.com/mobile-next/mobilenext-cli/pull/11))
+
 ## [0.10.0](https://github.com/mobile-next/mobilenext-cli/releases/tag/v0.10.0) (2026-12-16)
 * Feat: `mobilenext upgrade` installs the latest release, and once a day a command says when there is one. `MOBILENEXT_NO_UPDATE_CHECK=1` turns that off ([#8](https://github.com/mobile-next/mobilenext-cli/pull/8))
-* Feat: install scripts for macOS and Linux ([#7](https://github.com/mobile-next/mobilenext-cli/pull/7)) and for Windows ([#9](https://github.com/mobile-next/mobilenext-cli/pull/9)), and a Homebrew tap: `brew install mobile-next/tap/mobilenext`
+* Feat: an install script for macOS and Linux ([#7](https://github.com/mobile-next/mobilenext-cli/pull/7)), and a Homebrew tap: `brew install mobile-next/tap/mobilenext`
 * Feat: releases have a `checksums.txt` ([#7](https://github.com/mobile-next/mobilenext-cli/pull/7))
 
 ## [0.9.0](https://github.com/mobile-next/mobilenext-cli/releases/tag/v0.9.0) (2026-12-15)
