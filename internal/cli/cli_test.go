@@ -555,3 +555,14 @@ func TestAnInterruptedLogoutKeepsTheLogin(t *testing.T) {
 	fake.onRequest = nil
 	user.run("auth", "token").expectExit(t, exitOK)
 }
+
+func TestALoginNamesItsOrganization(t *testing.T) {
+	for name, want := range map[string]string{"": "o2", `,"organizationName":"Acme"`: "Acme (o2)"} {
+		fake := newFakeAPI(t, map[string]http.HandlerFunc{
+			"GET /api/v1/me": respond(http.StatusOK, `{"id":"u1","email":"dev@example.com","organization":"o2"`+name+`}`),
+		})
+		user := loggedIn(fake)
+		user.interactive = true
+		expectContains(t, user.run("auth", "status").stdout, "Organization   "+want+"\n")
+	}
+}

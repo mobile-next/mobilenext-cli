@@ -11,6 +11,8 @@ type Me struct {
 	Features map[string]bool `json:"features"`
 	// Organization is the one every request with this credential acts on.
 	Organization string `json:"organization,omitempty"`
+	// OrganizationName is left out for the Personal organization, which has none.
+	OrganizationName string `json:"organizationName,omitempty"`
 }
 
 // GetMe returns the authenticated user.
