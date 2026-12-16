@@ -3,6 +3,11 @@
 Thanks for your interest in contributing! This document covers the basics for getting set up and
 submitting changes.
 
+## Code of Conduct
+
+This project adheres to the [Contributor Covenant](CODE_OF_CONDUCT.md). By participating, you
+agree to keep the community welcoming and respectful.
+
 ## Reporting bugs and requesting features
 
 - Search [existing issues](https://github.com/mobile-next/mobilenext-cli/issues) before opening a
