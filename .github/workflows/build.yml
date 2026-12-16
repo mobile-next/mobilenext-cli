@@ -28,6 +28,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make check
+      - run: shellcheck install.sh
       - run: make vulncheck
 
   # Files, modes and keyrings differ per system, so the tests run on each.
@@ -65,7 +66,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zips
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/checksums.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -93,4 +96,4 @@ jobs:
             echo "::error::$TAG no longer points at $COMMIT, which the zips were built from"
             exit 1
           fi
-          gh release create "$TAG" dist/*.zip --title "$TAG" --verify-tag --generate-notes
+          gh release create "$TAG" dist/*.zip dist/checksums.txt --title "$TAG" --verify-tag --generate-notes
