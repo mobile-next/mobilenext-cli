@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the Mobile Next command line on macOS and Linux:
 #
-#   curl -fsSL https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.sh | sh
+#   curl -fsSL https://mobilenext.ai/install.sh | sh
 #
 # It uses Homebrew where there is one, and downloads a release everywhere else.
 #

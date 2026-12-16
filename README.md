@@ -13,7 +13,7 @@ brew install mobile-next/tap/mobilenext
 Or with the install script:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.sh | sh
+curl -fsSL https://mobilenext.ai/install.sh | sh
 ```
 
 It uses Homebrew if you have it. If not, it checks a download against the checksums of the
@@ -23,13 +23,13 @@ release, puts `mobilenext` in `~/.mobilenext/bin` and adds that to your `PATH`. 
 On Windows, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.ps1 | iex
+irm https://mobilenext.ai/install.ps1 | iex
 ```
 
 Or from any other terminal, and then open a new one:
 
 ```bat
-powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -Command "irm https://mobilenext.ai/install.ps1 | iex"
 ```
 
 It checks the download in the same way, and puts it in `%LOCALAPPDATA%\mobilenext\bin`.
