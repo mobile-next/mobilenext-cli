@@ -20,8 +20,13 @@ It uses Homebrew if you have it. If not, it checks a download against the checks
 release, puts `mobilenext` in `~/.mobilenext/bin` and adds that to your `PATH`. The top of
 [install.sh](install.sh) lists the variables that change this.
 
-On Windows, download a zip from the
-[latest release](https://github.com/mobile-next/mobilenext-cli/releases/latest).
+On Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.ps1 | iex"
+```
+
+It checks the download in the same way, and puts it in `%LOCALAPPDATA%\mobilenext\bin`.
 
 ## Use
 

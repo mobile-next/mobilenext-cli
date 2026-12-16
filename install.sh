@@ -29,7 +29,7 @@ detect_os() {
 	case "$(uname -s)" in
 	Darwin) echo macos ;;
 	Linux) echo linux ;;
-	*) fail "this script supports macOS and Linux. For Windows, download a zip from $releases" ;;
+	*) fail "this script supports macOS and Linux. On Windows, use install.ps1: see https://github.com/mobile-next/mobilenext-cli#install" ;;
 	esac
 }
 
