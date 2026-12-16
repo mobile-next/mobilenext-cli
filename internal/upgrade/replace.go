@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +15,8 @@ import (
 
 const (
 	ownerMode = 0o700
+	// oldPrefix starts the name of a replaced program that Windows did not let us delete.
+	oldPrefix = ".mobilenext-old-"
 	// tryTimeout is for the first start of a new program, which macOS and virus scanners check.
 	tryTimeout = 30 * time.Second
 )
@@ -75,10 +76,14 @@ func swap(staged, path, goos string) error {
 
 	// Windows does not replace or delete a program that runs, but it does rename one. The old
 	// one is then deleted by the next upgrade.
-	old := path + ".old"
-	if err := os.Remove(old); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err //nolint:wrapcheck // Wrapped by the caller.
+	dir := filepath.Dir(path)
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), oldPrefix) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
 	}
+	old := filepath.Join(dir, oldPrefix+rand.Text()+filepath.Ext(path))
 	if err := os.Rename(path, old); err != nil {
 		return err //nolint:wrapcheck // Wrapped by the caller.
 	}

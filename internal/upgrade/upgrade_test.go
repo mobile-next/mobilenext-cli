@@ -77,22 +77,27 @@ func TestADownloadDoesNotLeaveHTTPS(t *testing.T) {
 func TestSwap(t *testing.T) {
 	for _, goos := range []string{"linux", windows} {
 		dir := t.TempDir()
-		path, staged := filepath.Join(dir, "mobilenext"), filepath.Join(dir, "staged")
-		// What an earlier upgrade could not delete.
-		for file, content := range map[string]string{path: "old", staged: "new", path + ".old": "older"} {
-			if goos == "linux" && file == path+".old" {
-				continue
-			}
-			if err := os.WriteFile(file, []byte(content), 0o700); err != nil {
+		path := filepath.Join(dir, "mobilenext")
+		// A backup of the user's own, and for Windows what an earlier upgrade could not delete.
+		files := map[string]string{"mobilenext": "old", "staged": "new", "mobilenext.old": "backup"}
+		if goos == windows {
+			files[oldPrefix+"1"] = "older"
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := swap(staged, path, goos); err != nil {
+		if err := swap(filepath.Join(dir, "staged"), path, goos); err != nil {
 			t.Fatalf("%s: %v", goos, err)
 		}
-		content, err := os.ReadFile(path)
-		if left, _ := os.ReadDir(dir); string(content) != "new" || err != nil || len(left) != 1 {
-			t.Errorf("%s: content = %q, err = %v, files = %v", goos, content, err, left)
+		for file, want := range map[string]string{path: "new", path + ".old": "backup"} {
+			if content, err := os.ReadFile(file); string(content) != want {
+				t.Errorf("%s: %s = %q, err = %v", goos, file, content, err)
+			}
+		}
+		if left, _ := os.ReadDir(dir); len(left) != 2 {
+			t.Errorf("%s: files = %v", goos, left)
 		}
 	}
 }

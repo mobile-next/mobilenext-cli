@@ -24,6 +24,7 @@ const (
 	// maxDownload is far more than a release needs, and keeps a bad answer from filling memory.
 	maxDownload     = 200 << 20
 	downloadTimeout = 10 * time.Minute
+	lookupTimeout   = 30 * time.Second
 	maxRedirects    = 10
 
 	windows = "windows"
@@ -46,6 +47,9 @@ type Source struct {
 // Latest returns the version of the latest release, such as 1.2.3. It reads where the page of
 // the latest release redirects to, which unlike the API has no rate limit.
 func (s *Source) Latest(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+
 	req, err := s.request(ctx, http.MethodHead, "/latest")
 	if err != nil {
 		return "", err
