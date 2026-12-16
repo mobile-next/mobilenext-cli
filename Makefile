@@ -62,7 +62,8 @@ check: tidy-check lint test build ## Everything to run before a commit
 
 # One zip per platform, named like mobilecli's: mobilenext-1.2.3-macos-arm64.zip
 .PHONY: dist
-dist: $(PLATFORMS:%=dist/%) ## Build the release zips into dist/
+dist: $(PLATFORMS:%=dist/%) ## Build the release zips and their checksums into dist/
+	cd dist && shasum -a 256 "mobilenext-$$RELEASE-"*.zip > checksums.txt
 
 .PHONY: $(PLATFORMS:%=dist/%)
 $(PLATFORMS:%=dist/%): dist/%:

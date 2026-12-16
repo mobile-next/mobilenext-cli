@@ -2,16 +2,38 @@
 
 The command line for the [Mobile Next](https://mobilenext.ai) cloud.
 
+## Install
+
+With [Homebrew](https://brew.sh), on macOS and Linux:
+
 ```sh
-make build                                    # ./mobilenext
-./mobilenext auth login
-./mobilenext file upload ./app-release.apk --branch main
-./mobilenext app list --platform ios
-./mobilenext device allocate --platform android --app ./app-release.apk --launch
-./mobilenext device snapshot                  # what is on the screen, with refs
-./mobilenext device io tap @e5
-./mobilenext device screenshot -o home.png
-./mobilenext device release                   # stops the paid minutes
+brew install mobile-next/tap/mobilenext
+```
+
+Or with the install script:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.sh | sh
+```
+
+It uses Homebrew if you have it. If not, it checks a download against the checksums of the
+release, puts `mobilenext` in `~/.mobilenext/bin` and adds that to your `PATH`. The top of
+[install.sh](install.sh) lists the variables that change this.
+
+On Windows, download a zip from the
+[latest release](https://github.com/mobile-next/mobilenext-cli/releases/latest).
+
+## Use
+
+```sh
+mobilenext auth login
+mobilenext file upload ./app-release.apk --branch main
+mobilenext app list --platform ios
+mobilenext device allocate --platform android --app ./app-release.apk --launch
+mobilenext device snapshot                    # what is on the screen, with refs
+mobilenext device io tap @e5
+mobilenext device screenshot -o home.png
+mobilenext device release                     # stops the paid minutes
 ```
 
 | Command | What it does |
@@ -50,7 +72,8 @@ file=$(mobilenext file upload ./app.apk --jq .id)
 ## Releasing
 
 Push a tag such as `v1.0.0`. GitHub Actions runs the checks and publishes a release with one
-zip each for Linux, macOS and Windows, on amd64 and arm64. `make dist` builds the same zips.
+zip each for Linux, macOS and Windows, on amd64 and arm64, and their `checksums.txt`. `make dist`
+builds the same files.
 
 ## Development
 
