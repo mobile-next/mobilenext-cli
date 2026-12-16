@@ -1,5 +1,9 @@
 # Installs the Mobile Next command line on Windows:
 #
+#   irm https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.ps1 | iex
+#
+# Or from another shell, where a new terminal is needed before it is in PATH:
+#
 #   powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.ps1 | iex"
 #
 # Environment:
@@ -112,7 +116,7 @@
                     $key.SetValue('Path', $path, [Microsoft.Win32.RegistryValueKind]::ExpandString)
                     # Setting any variable this way tells the running programs to read them again.
                     [Environment]::SetEnvironmentVariable('MOBILENEXT_PATH_CHANGED', $null, 'User')
-                    Write-Host 'Added it to your PATH. Other open terminals have to be opened again.'
+                    Write-Host 'Added it to your PATH. Open a new terminal if this one does not find it.'
                 }
             } finally {
                 $key.Close()

@@ -47,6 +47,9 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./...
+        env:
+          # These machines are thrown away.
+          TEST_CHANGES_USER_PATH: "1"
 
   # Nothing uses cgo, so one Linux runner builds every platform.
   build:

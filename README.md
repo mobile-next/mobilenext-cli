@@ -20,9 +20,15 @@ It uses Homebrew if you have it. If not, it checks a download against the checks
 release, puts `mobilenext` in `~/.mobilenext/bin` and adds that to your `PATH`. The top of
 [install.sh](install.sh) lists the variables that change this.
 
-On Windows:
+On Windows, in PowerShell:
 
 ```powershell
+irm https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.ps1 | iex
+```
+
+Or from any other terminal, and then open a new one:
+
+```bat
 powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.ps1 | iex"
 ```
 

@@ -143,9 +143,11 @@ func TestInstallOnWindowsKeepsTheOldVersionWhenTheNewOneIsNotRight(t *testing.T)
 	}
 }
 
-// It changes the PATH of the user, so it only runs on a machine that is thrown away.
-func TestInstallOnWindowsAddsToThePath(t *testing.T) {
-	if os.Getenv("GITHUB_ACTIONS") == "" {
+// borrowUserPath opens the registry key with the PATH of the user, and puts the PATH back when
+// the test ends. It only runs where CI says that the machine is thrown away.
+func borrowUserPath(t *testing.T) registry.Key {
+	t.Helper()
+	if os.Getenv("TEST_CHANGES_USER_PATH") != "1" {
 		t.Skip("it changes the PATH of the user")
 	}
 	key, err := registry.OpenKey(registry.CURRENT_USER, "Environment", registry.QUERY_VALUE|registry.SET_VALUE)
@@ -161,6 +163,11 @@ func TestInstallOnWindowsAddsToThePath(t *testing.T) {
 			t.Errorf("the PATH is not what it was: %v", err)
 		}
 	})
+	return key
+}
+
+func TestInstallOnWindowsAddsToThePath(t *testing.T) {
+	key := borrowUserPath(t)
 	const variable = `%USERPROFILE%\of-the-user`
 	if err := key.SetExpandStringValue("Path", variable); err != nil {
 		t.Fatal(err)
@@ -198,14 +205,19 @@ func TestInstallOnWindowsAddsToThePath(t *testing.T) {
 
 // With irm | iex the script runs in the session of the caller, and must leave it as it was.
 func TestInstallOnWindowsLeavesTheSessionAlone(t *testing.T) {
+	borrowUserPath(t)
 	releases := release{checksums: listed, program: buildProgram(t, "1.2.3")}.serve(t)
 	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-		"[Net.ServicePointManager]::SecurityProtocol = 'Tls11'; irm "+releases+"/install.ps1 | iex; "+
+		"[Net.ServicePointManager]::SecurityProtocol = 'Tls11'; irm "+releases+"/install.ps1 | iex; mobilenext --version; "+
 			"\"after: $ErrorActionPreference [$version] [$dir] $([Net.ServicePointManager]::SecurityProtocol)\"")
-	cmd.Env = append(os.Environ(), "MOBILENEXT_RELEASES_URL="+releases, "MOBILENEXT_INSTALL_DIR="+t.TempDir(), "MOBILENEXT_NO_MODIFY_PATH=1")
+	cmd.Env = append(os.Environ(), "MOBILENEXT_RELEASES_URL="+releases, "MOBILENEXT_INSTALL_DIR="+t.TempDir(), "MOBILENEXT_NO_MODIFY_PATH=")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, output)
+	}
+	// The terminal it ran in can use it at once.
+	if !strings.Contains(string(output), "mobilenext version 1.2.3") {
+		t.Errorf("not found right after the installation:\n%s", output)
 	}
 	last := ""
 	for lines := bufio.NewScanner(strings.NewReader(string(output))); lines.Scan(); {
