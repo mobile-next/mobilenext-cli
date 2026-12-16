@@ -44,7 +44,7 @@ func (r release) serve(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	name := ""
+	name := "mobilenext-1.2.3-" + strings.Replace(runtime.GOOS, "darwin", "macos", 1) + "-" + runtime.GOARCH + ".zip"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		const files = "/download/v1.2.3/"
 		switch {
@@ -52,7 +52,6 @@ func (r release) serve(t *testing.T) string {
 			http.Redirect(w, req, "/tag/v1.2.3", http.StatusFound)
 		case req.URL.Path == "/tag/v1.2.3":
 		case req.URL.Path == files+"checksums.txt" && r.checksums != nil:
-			// Every platform's zip is the same here, so the name is the one of this machine.
 			_, _ = w.Write([]byte(r.checksums(packed.Bytes(), name)))
 		case strings.HasSuffix(req.URL.Path, ".zip") && req.URL.Path == files+name:
 			_, _ = w.Write(packed.Bytes())
@@ -61,7 +60,6 @@ func (r release) serve(t *testing.T) string {
 		}
 	}))
 	t.Cleanup(server.Close)
-	name = "mobilenext-1.2.3-" + strings.Replace(runtime.GOOS, "darwin", "macos", 1) + "-" + runtime.GOARCH + ".zip"
 	return server.URL
 }
 
