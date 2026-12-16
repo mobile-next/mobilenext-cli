@@ -161,9 +161,15 @@ main() {
 	echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "\"$version\" is not a version"
 
 	dir=${MOBILENEXT_INSTALL_DIR:-$HOME/.mobilenext/bin}
+	# Checked before $(pwd), which drops a newline at the end.
+	case "$dir" in
+	*:* | *"
+"*) fail "$dir cannot be in PATH, because of a character in its name" ;;
+	esac
 	mkdir -p "$dir" || fail "could not create $dir"
 	# An absolute path, as it goes into PATH.
 	dir=$(cd "$dir" && pwd)
+	# The folders above a relative path can have one too.
 	case "$dir" in
 	*:* | *"
 "*) fail "$dir cannot be in PATH, because of a character in its name" ;;

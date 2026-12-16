@@ -45,7 +45,9 @@ func (r release) serve(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	name := "mobilenext-1.2.3-" + strings.Replace(runtime.GOOS, "darwin", "macos", 1) + "-" + runtime.GOARCH + ".zip"
+	// Both, as install.sh takes arm64 on an Apple silicon Mac where Go runs as amd64.
+	start := "mobilenext-1.2.3-" + strings.Replace(runtime.GOOS, "darwin", "macos", 1)
+	names := []string{start + "-amd64.zip", start + "-arm64.zip"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		const files = "/download/v1.2.3/"
 		switch {
@@ -53,8 +55,10 @@ func (r release) serve(t *testing.T) string {
 			http.Redirect(w, req, "/tag/v1.2.3", http.StatusFound)
 		case req.URL.Path == "/tag/v1.2.3":
 		case req.URL.Path == files+"checksums.txt" && r.checksums != nil:
-			_, _ = w.Write([]byte(r.checksums(packed.Bytes(), name)))
-		case strings.HasSuffix(req.URL.Path, ".zip") && req.URL.Path == files+name:
+			for _, name := range names {
+				_, _ = w.Write([]byte(r.checksums(packed.Bytes(), name)))
+			}
+		case slices.Contains(names, strings.TrimPrefix(req.URL.Path, files)):
 			_, _ = w.Write(packed.Bytes())
 		default:
 			http.NotFound(w, req)
@@ -182,7 +186,11 @@ func TestInstallRefusesAFolderItCannotUse(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(taken, "mobilenext"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for dir, says := range map[string]string{taken: "is a folder", filepath.Join(t.TempDir(), "a:b"): "cannot be in PATH"} {
+	for dir, says := range map[string]string{
+		taken:                             "is a folder",
+		filepath.Join(t.TempDir(), "a:b"): "cannot be in PATH",
+		t.TempDir() + "\n":                "cannot be in PATH",
+	} {
 		if _, output, err := install(t, releases, "MOBILENEXT_INSTALL_DIR="+dir); err == nil || !strings.Contains(output, says) {
 			t.Errorf("%s: err = %v\n%s", dir, err, output)
 		}
