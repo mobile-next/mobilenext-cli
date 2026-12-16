@@ -80,7 +80,8 @@ func TestSwap(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "mobilenext")
 		// A backup of the user's own, and for Windows what an earlier upgrade could not delete.
-		files := map[string]string{"mobilenext": "old", "staged": "new", "mobilenext.old": "backup"}
+		mine := oldPrefix + "my-own-backup-of-version-1"
+		files := map[string]string{"mobilenext": "old", "staged": "new", "mobilenext.old": "backup", mine: "backup"}
 		if goos == windows {
 			files[oldPrefix+rand.Text()] = "older"
 		}
@@ -92,12 +93,12 @@ func TestSwap(t *testing.T) {
 		if err := swap(filepath.Join(dir, "staged"), path, goos); err != nil {
 			t.Fatalf("%s: %v", goos, err)
 		}
-		for file, want := range map[string]string{path: "new", path + ".old": "backup"} {
+		for file, want := range map[string]string{path: "new", path + ".old": "backup", filepath.Join(dir, mine): "backup"} {
 			if content, err := os.ReadFile(file); string(content) != want {
 				t.Errorf("%s: %s = %q, err = %v", goos, file, content, err)
 			}
 		}
-		if left, _ := os.ReadDir(dir); len(left) != 2 {
+		if left, _ := os.ReadDir(dir); len(left) != 3 {
 			t.Errorf("%s: files = %v", goos, left)
 		}
 	}

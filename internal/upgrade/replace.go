@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -68,6 +69,12 @@ func try(ctx context.Context, program, version string) error {
 	return nil
 }
 
+// isReplaced reports whether name is, as a whole, one that swap gives to a replaced program:
+// oldPrefix, the 26 characters of rand.Text and .exe.
+func isReplaced(name string) bool {
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(oldPrefix) + `[A-Z2-7]{26}(\.exe)?$`).MatchString(name)
+}
+
 // swap puts the file at staged in place of the one at path.
 func swap(staged, path, goos string) error {
 	if goos != windows {
@@ -80,8 +87,7 @@ func swap(staged, path, goos string) error {
 	old := filepath.Join(dir, oldPrefix+rand.Text()+filepath.Ext(path))
 	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {
-		// The whole name has to be one that is made below.
-		if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), oldPrefix) && len(entry.Name()) == len(filepath.Base(old)) {
+		if entry.Type().IsRegular() && isReplaced(entry.Name()) {
 			_ = os.Remove(filepath.Join(dir, entry.Name()))
 		}
 	}

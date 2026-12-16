@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -144,12 +146,34 @@ func TestANewerVersionIsAnnouncedOnceADay(t *testing.T) {
 	}
 
 	// A day later, and after a clock that was wrong.
-	note := filepath.Join(user.env["XDG_CONFIG_HOME"], "mobilenext", "update-check")
-	for _, last := range []time.Time{time.Now().Add(-25 * time.Hour), time.Now().Add(time.Hour)} {
-		if err := os.WriteFile(note, []byte(last.Format(time.RFC3339)), 0o600); err != nil {
+	dir := filepath.Join(user.env["XDG_CONFIG_HOME"], "mobilenext")
+	for _, last := range []string{"2026-01-01", "2999-01-01"} {
+		marks, err := filepath.Glob(filepath.Join(dir, updateCheckPrefix+"*"))
+		if err != nil || len(marks) != 1 {
+			t.Fatalf("marks = %v, err = %v", marks, err)
+		}
+		if err := os.Rename(marks[0], filepath.Join(dir, updateCheckPrefix+last)); err != nil {
 			t.Fatal(err)
 		}
 		expectContains(t, user.run("app", "list").stderr, notice)
+	}
+}
+
+func TestOnlyOneOfManyCommandsChecks(t *testing.T) {
+	user := installed(t, releasePage(t, newProgram, ""), "1.0.0")
+	var claims atomic.Int32
+	var group sync.WaitGroup
+	for range 20 {
+		group.Go(func() {
+			env := &runtimeEnv{Streams: Streams{Getenv: func(name string) string { return user.env[name] }}}
+			if env.claimUpdateCheck() {
+				claims.Add(1)
+			}
+		})
+	}
+	group.Wait()
+	if claims.Load() != 1 {
+		t.Fatalf("%d commands check", claims.Load())
 	}
 }
 
@@ -161,15 +185,16 @@ func TestWhoHearsAboutANewerVersion(t *testing.T) {
 		command     string
 		want        bool
 	}{
-		"a person":          {true, "", "1.0.0", "app list", true},
-		"an agent":          {false, "CLAUDECODE", "1.0.0", "app list", true},
-		"a script":          {false, "", "1.0.0", "app list", false},
-		"CI":                {true, "CI", "1.0.0", "app list", false},
-		"turned off":        {true, noUpdateCheckEnv, "1.0.0", "app list", false},
-		"built from source": {true, "", "dev", "app list", false},
-		"the latest":        {true, "", "1.1.0", "app list", false},
-		"shell completion":  {true, "", "1.0.0", "completion zsh", false},
-		"completing a word": {true, "", "1.0.0", "__complete app l", false},
+		"a person":           {true, "", "1.0.0", "app list", true},
+		"an agent":           {false, "CLAUDECODE", "1.0.0", "app list", true},
+		"a script":           {false, "", "1.0.0", "app list", false},
+		"CI":                 {true, "CI", "1.0.0", "app list", false},
+		"turned off":         {true, noUpdateCheckEnv, "1.0.0", "app list", false},
+		"built from source":  {true, "", "dev", "app list", false},
+		"the latest":         {true, "", "1.1.0", "app list", false},
+		"a sandbox's stderr": {true, "", "1.0.0", "sandbox exec true", false},
+		"shell completion":   {true, "", "1.0.0", "completion zsh", false},
+		"completing a word":  {true, "", "1.0.0", "__complete app l", false},
 	} {
 		user := installed(t, releasePage(t, newProgram, ""), tt.version)
 		user.interactive = tt.interactive

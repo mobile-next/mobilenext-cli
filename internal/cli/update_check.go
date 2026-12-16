@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,8 +16,9 @@ import (
 const (
 	noUpdateCheckEnv = "MOBILENEXT_NO_UPDATE_CHECK"
 
-	updateCheckInterval = 24 * time.Hour
-	updateCheckTimeout  = 5 * time.Second
+	// updateCheckPrefix starts the name of the empty file that marks the day of the last check.
+	updateCheckPrefix  = "update-check-"
+	updateCheckTimeout = 5 * time.Second
 	// updateCheckWait is how long a command that is done waits for the check, once a day.
 	updateCheckWait = time.Second
 
@@ -78,28 +80,40 @@ func (e *runtimeEnv) wantsUpdateNotice() bool {
 	return false
 }
 
-// mayAnnounce leaves out upgrade itself, and what a shell runs to complete a command.
+// mayAnnounce leaves out upgrade itself, what a shell runs to complete a command, and sandbox
+// exec, whose stderr is that of the command in the sandbox.
 func mayAnnounce(cmd *cobra.Command) bool {
-	return cmd.Name() != "upgrade" && isDocumented(cmd) && (cmd.Parent() == nil || cmd.Parent().Name() != "completion")
+	switch cmd.CommandPath() {
+	case "mobilenext upgrade", "mobilenext sandbox exec":
+		return false
+	}
+	return isDocumented(cmd) && (cmd.Parent() == nil || cmd.Parent().Name() != "completion")
 }
 
-// claimUpdateCheck reports whether a check is due, and notes that it was done. Without a place
-// for the note there is no check, or there would be one with every command.
+// claimUpdateCheck reports whether this command is the first of the day, and so does the check.
+// Of commands that run side by side only one can create the file. Without a place for it there
+// is no check, or there would be one with every command.
 func (e *runtimeEnv) claimUpdateCheck() bool {
 	dir, err := auth.ConfigDir(e.Getenv)
 	if err != nil {
 		return false
 	}
-	path, now := filepath.Join(dir, "update-check"), time.Now()
-	if content, err := os.ReadFile(path); err == nil { //nolint:gosec // In the user's own config directory.
-		last, err := time.Parse(time.RFC3339, string(content))
-		// A time in the future is from a clock that was wrong.
-		if err == nil && !last.After(now) && now.Sub(last) < updateCheckInterval {
-			return false
-		}
-	}
 	if err := os.MkdirAll(dir, privateDirMode); err != nil {
 		return false
 	}
-	return os.WriteFile(path, []byte(now.Format(time.RFC3339)), privateFileMode) == nil
+	today := updateCheckPrefix + time.Now().UTC().Format(time.DateOnly)
+	mark := filepath.Join(dir, today)
+	file, err := os.OpenFile(mark, os.O_CREATE|os.O_EXCL|os.O_WRONLY, privateFileMode) //nolint:gosec // In the user's own config directory.
+	if err != nil {
+		return false
+	}
+	_ = file.Close()
+
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), updateCheckPrefix) && entry.Name() != today {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
+	return true
 }
