@@ -3,9 +3,12 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.sh | sh
 #
+# It uses Homebrew where there is one, and downloads a release everywhere else.
+#
 # Environment:
-#   MOBILENEXT_VERSION         version to install, such as 1.2.3 (default: the latest)
-#   MOBILENEXT_INSTALL_DIR     where to put it (default: ~/.mobilenext/bin)
+#   MOBILENEXT_NO_HOMEBREW     set to 1 to download a release also where there is Homebrew
+#   MOBILENEXT_VERSION         version to download, such as 1.2.3 (default: the latest)
+#   MOBILENEXT_INSTALL_DIR     where to put the download (default: ~/.mobilenext/bin)
 #   MOBILENEXT_NO_MODIFY_PATH  set to 1 to leave your shell profile alone
 #   MOBILENEXT_RELEASES_URL    where the releases are, for tests and mirrors
 
@@ -70,11 +73,27 @@ extract() {
 	fi
 }
 
+# A terminal on macOS starts bash as a login shell, which reads the first of these that exists.
+# One on Linux does not, and reads .bashrc.
+bash_profile() {
+	if [ "$(uname -s)" != Darwin ]; then
+		echo "$HOME/.bashrc"
+		return
+	fi
+	for name in .bash_profile .bash_login .profile; do
+		if [ -f "$HOME/$name" ]; then
+			echo "$HOME/$name"
+			return
+		fi
+	done
+	echo "$HOME/.bash_profile"
+}
+
 # Prints the profile that the user's shell reads.
 shell_profile() {
 	case "$(basename "${SHELL:-sh}")" in
 	zsh) echo "${ZDOTDIR:-$HOME}/.zshrc" ;;
-	bash) if [ -f "$HOME/.bash_profile" ]; then echo "$HOME/.bash_profile"; else echo "$HOME/.bashrc"; fi ;;
+	bash) bash_profile ;;
 	fish) echo "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" ;;
 	*) echo "$HOME/.profile" ;;
 	esac
@@ -85,10 +104,11 @@ add_to_path() {
 	*":$1:"*) return ;;
 	esac
 
+	# In single quotes, so that nothing in the name of the folder is run by the shell.
 	profile=$(shell_profile)
-	line="export PATH=\"$1:\$PATH\""
 	case "$profile" in
-	*.fish) line="set -gx PATH \"$1\" \$PATH" ;;
+	*.fish) line="set -gx PATH '$(printf %s "$1" | sed "s/[\\\\']/\\\\&/g")' \$PATH" ;;
+	*) line="export PATH='$(printf %s "$1" | sed "s/'/'\\\\''/g")':\"\$PATH\"" ;;
 	esac
 
 	if [ "${MOBILENEXT_NO_MODIFY_PATH:-}" != 1 ]; then
@@ -107,8 +127,32 @@ add_to_path() {
 	say ""
 }
 
+# Homebrew has only the latest version, in a folder of its own, and does not run as root. An
+# earlier download stays one, or there would be two of them in PATH.
+wants_homebrew() {
+	[ "${MOBILENEXT_NO_HOMEBREW:-}" != 1 ] &&
+		[ -z "${MOBILENEXT_VERSION:-}${MOBILENEXT_INSTALL_DIR:-}" ] &&
+		[ ! -e "$HOME/.mobilenext/bin/mobilenext" ] &&
+		[ "$(id -u)" != 0 ] &&
+		has brew
+}
+
+# Homebrew must not read stdin, which can be the rest of this script.
+install_with_homebrew() {
+	say "Installing with Homebrew..."
+	brew install mobile-next/tap/mobilenext </dev/null >&2
+}
+
 # Everything is in functions, so a download of this script that stops half way runs nothing.
 main() {
+	if wants_homebrew; then
+		if install_with_homebrew; then
+			say "Next: mobilenext auth login"
+			return
+		fi
+		say "Homebrew could not install it. Downloading a release instead."
+	fi
+
 	has curl || fail "curl is needed"
 	os=$(detect_os)
 	arch=$(detect_arch)
@@ -120,11 +164,15 @@ main() {
 	mkdir -p "$dir" || fail "could not create $dir"
 	# An absolute path, as it goes into PATH.
 	dir=$(cd "$dir" && pwd)
+	case "$dir" in
+	*:* | *"
+"*) fail "$dir cannot be in PATH, because of a character in its name" ;;
+	esac
+	[ ! -d "$dir/mobilenext" ] || fail "$dir/mobilenext is a folder; nothing was installed"
 
 	name="mobilenext-$version-$os-$arch.zip"
 	temp=$(mktemp -d)
-	staged="$dir/.mobilenext-new-$$"
-	trap 'rm -rf "$temp" "$staged"' EXIT
+	trap 'rm -rf "$temp"' EXIT
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
 
@@ -140,10 +188,12 @@ main() {
 
 	extract "$temp/$name" "$temp/out"
 	# Moved into place in one step, so a running copy is never half replaced.
-	cp "$temp/out/mobilenext" "$staged"
-	chmod 755 "$staged"
-	"$staged" --version >/dev/null || fail "the download does not run on this machine; nothing was installed"
-	mv -f "$staged" "$dir/mobilenext"
+	staging=$(mktemp -d "$dir/.mobilenext.XXXXXX")
+	trap 'rm -rf "$temp" "$staging"' EXIT
+	cp "$temp/out/mobilenext" "$staging/mobilenext"
+	chmod 755 "$staging/mobilenext"
+	"$staging/mobilenext" --version >/dev/null || fail "the download does not run on this machine; nothing was installed"
+	mv -f "$staging/mobilenext" "$dir/mobilenext"
 
 	say "Installed $dir/mobilenext"
 	add_to_path "$dir"

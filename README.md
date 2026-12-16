@@ -16,9 +16,9 @@ Or with the install script:
 curl -fsSL https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.sh | sh
 ```
 
-It checks the download against the checksums of the release, puts `mobilenext` in
-`~/.mobilenext/bin` and adds that to your `PATH`. `MOBILENEXT_VERSION`, `MOBILENEXT_INSTALL_DIR`
-and `MOBILENEXT_NO_MODIFY_PATH=1` change that.
+It uses Homebrew if you have it. If not, it checks a download against the checksums of the
+release, puts `mobilenext` in `~/.mobilenext/bin` and adds that to your `PATH`. The top of
+[install.sh](install.sh) lists the variables that change this.
 
 On Windows, download a zip from the
 [latest release](https://github.com/mobile-next/mobilenext-cli/releases/latest).
