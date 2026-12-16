@@ -4,7 +4,13 @@ The command line for the [Mobile Next](https://mobilenext.ai) cloud.
 
 ## Install
 
-On macOS and Linux:
+With [Homebrew](https://brew.sh), on macOS and Linux:
+
+```sh
+brew install mobile-next/tap/mobilenext
+```
+
+Or with the install script:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mobile-next/mobilenext-cli/main/install.sh | sh
