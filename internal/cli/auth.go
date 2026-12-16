@@ -28,8 +28,7 @@ type loginFlags struct {
 	insecureStorage bool
 }
 
-// loginStatus is the output of `auth login` and `auth status`. The organization is an id
-// only: the server tells its name to web logins and to no token this CLI can hold.
+// loginStatus is the output of `auth login` and `auth status`.
 type loginStatus struct {
 	Host   string      `json:"host"`
 	Source auth.Source `json:"source"`
@@ -109,7 +108,7 @@ func runLogin(ctx context.Context, env *runtimeEnv, flags *loginFlags) error {
 		env.notify("Warning: " + auth.TokenEnv + " is set, and is used instead of this login.")
 	}
 	return env.print(status, [][]string{
-		{fmt.Sprintf("Logged in as %s, acting on organization %s.", status.User.Email, orDash(status.User.Organization))},
+		{fmt.Sprintf("Logged in as %s, acting on organization %s.", status.User.Email, describeOrganization(status.User))},
 	})
 }
 
@@ -152,6 +151,15 @@ func describeLogin(ctx context.Context, env *runtimeEnv, base *url.URL, token st
 		return nil, fmt.Errorf("check the login: %w", err)
 	}
 	return &loginStatus{Host: base.Host, User: me}, nil
+}
+
+// describeOrganization is the name of the organization with its id, or the id alone for one
+// without a name.
+func describeOrganization(me *api.Me) string {
+	if me.OrganizationName == "" {
+		return orDash(me.Organization)
+	}
+	return fmt.Sprintf("%s (%s)", me.OrganizationName, me.Organization)
 }
 
 func newAuthLogoutCmd(env *runtimeEnv) *cobra.Command {
@@ -252,7 +260,7 @@ func newAuthStatusCmd(env *runtimeEnv) *cobra.Command {
 			return env.print(status, [][]string{
 				{"Host", status.Host},
 				{"User", status.User.Email},
-				{"Organization", orDash(status.User.Organization)},
+				{"Organization", describeOrganization(status.User)},
 				{"Token from", string(status.Source)},
 			})
 		},
