@@ -380,3 +380,24 @@ func TestInstallAddsTheLineAgainWhenItWasCommentedOut(t *testing.T) {
 		t.Errorf("profile = %q", content)
 	}
 }
+
+func TestInstallWarnsAboutAnotherOneThatComesFirst(t *testing.T) {
+	releases := release{checksums: listed, program: fakeProgram}.serve(t)
+	dir, other := t.TempDir(), t.TempDir()
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "mobilenext"), []byte(fakeProgram), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{other + ":" + dir: true, dir + ":" + other: false} {
+		_, output, err := install(t, releases, "MOBILENEXT_INSTALL_DIR="+dir, "PATH="+path+":"+os.Getenv("PATH"))
+		if err != nil {
+			t.Fatalf("%v\n%s", err, output)
+		}
+		if warned := strings.Contains(output, "Warning: "+other+"/mobilenext comes first"); warned != want {
+			t.Errorf("warned = %v, want %v:\n%s", warned, want, output)
+		}
+	}
+}

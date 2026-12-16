@@ -102,7 +102,11 @@ shell_profile() {
 
 add_to_path() {
 	case ":$PATH:" in
-	*":$1:"*) return ;;
+	*":$1:"*)
+		first=$(command -v mobilenext || true)
+		[ "$first" = "$1/mobilenext" ] || say "Warning: $first comes first in your PATH, so that one runs."
+		return
+		;;
 	esac
 
 	# In single quotes, so that nothing in the name of the folder is run by the shell.
