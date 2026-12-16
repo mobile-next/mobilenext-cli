@@ -219,3 +219,37 @@ func TestADownloadPageThatDoesNotAnswerHoldsNobodyUp(t *testing.T) {
 		t.Fatalf("took %s", took)
 	}
 }
+
+func TestOutputThatIsReadByAScriptGetsNoNotice(t *testing.T) {
+	for _, tt := range []struct{ out, err, want bool }{{true, true, true}, {false, true, false}, {true, false, false}} {
+		env := &runtimeEnv{Streams: Streams{
+			OutTerminal: tt.out, ErrTerminal: tt.err, Getenv: func(string) string { return "" },
+		}}
+		if got := env.wantsUpdateNotice(); got != tt.want {
+			t.Errorf("stdout in a terminal: %v, stderr: %v: notice = %v", tt.out, tt.err, got)
+		}
+	}
+}
+
+func TestTheUpdateCheckOnlyDeletesItsOwnMarks(t *testing.T) {
+	config := t.TempDir()
+	dir := filepath.Join(config, "mobilenext")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"update-check-2026-01-01", "update-check-backup.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := &runtimeEnv{Streams: Streams{Getenv: func(string) string { return config }}}
+	if !env.claimUpdateCheck() {
+		t.Fatal("no check")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "update-check-backup.json")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "update-check-2026-01-01")); err == nil {
+		t.Error("the mark of an earlier day is left")
+	}
+}

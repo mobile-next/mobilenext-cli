@@ -68,7 +68,8 @@ func (e *runtimeEnv) wantsUpdateNotice() bool {
 	if e.Getenv(noUpdateCheckEnv) != "" || e.Getenv("CI") != "" {
 		return false
 	}
-	if e.ErrTerminal {
+	// Stdout too, as in x=$(mobilenext app list) stderr is still the terminal.
+	if e.OutTerminal && e.ErrTerminal {
 		return true
 	}
 	// Claude Code, Cursor, Gemini CLI and Codex.
@@ -111,7 +112,8 @@ func (e *runtimeEnv) claimUpdateCheck() bool {
 
 	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), updateCheckPrefix) && entry.Name() != today {
+		day, marked := strings.CutPrefix(entry.Name(), updateCheckPrefix)
+		if _, err := time.Parse(time.DateOnly, day); marked && err == nil && entry.Name() != today {
 			_ = os.Remove(filepath.Join(dir, entry.Name()))
 		}
 	}
