@@ -35,6 +35,11 @@ const (
 	codeProvisioning = "device_provisioning"
 )
 
+// newExitCodesTopic is only help: a command that does not run is a topic to cobra.
+func newExitCodesTopic() *cobra.Command {
+	return &cobra.Command{Use: "exit-codes", Short: "What the exit codes mean", Long: exitCodesHelp}
+}
+
 const exitCodesHelp = `Exit codes:
   0    success
   1    the command failed

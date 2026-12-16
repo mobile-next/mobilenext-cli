@@ -74,6 +74,11 @@ func fullReference(root *cobra.Command) string {
 	var page strings.Builder
 	page.WriteString("# " + root.Name() + " " + root.Version + "\n\n" + root.Long + "\n\n")
 	page.WriteString("Every command also takes:\n\n" + codeFence + root.PersistentFlags().FlagUsages() + codeFence)
+	for _, cmd := range root.Commands() {
+		if cmd.IsAdditionalHelpTopicCommand() {
+			page.WriteString("\n" + cmd.Long + "\n")
+		}
+	}
 	writeReference(&page, root, root)
 	return strings.TrimRight(page.String(), "\n")
 }

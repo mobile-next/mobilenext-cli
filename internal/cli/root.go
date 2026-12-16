@@ -145,7 +145,7 @@ Environment:
                       MOBILENEXT_TOKEN is sent there, so only name a server you trust
   MOBILENEXT_NO_UPDATE_CHECK  set to 1 to not look for a newer version once a day
 
-` + exitCodesHelp,
+` + "`mobilenext help exit-codes`" + ` lists the exit codes.`,
 		Example: `  mobilenext auth login
   mobilenext device allocate --platform android --app ./app-release.apk --launch
   mobilenext device snapshot
@@ -167,7 +167,7 @@ Environment:
 	root.PersistentFlags().StringVar(&env.jq, "jq", "", "filter the JSON output with a jq `expression`")
 
 	addCommands(root, newAppCmd(env), newArtifactCmd(env), newAuthCmd(env), newBillingCmd(env),
-		newDeviceCmd(env), newDocsCmd(env), newFileCmd(env), newSandboxCmd(env), newSessionCmd(env), newUpgradeCmd(env))
+		newDeviceCmd(env), newDocsCmd(env), newFileCmd(env), newSandboxCmd(env), newSessionCmd(env), newUpgradeCmd(env), newExitCodesTopic())
 	return root
 }
 
