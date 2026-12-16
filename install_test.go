@@ -30,11 +30,18 @@ func listed(zip []byte, name string) string {
 	return strings.Repeat("0", 64) + "  other-" + name + "\n" + hex.EncodeToString(sum[:]) + "  " + name + "\n"
 }
 
+func programName() string {
+	if runtime.GOOS == "windows" {
+		return "mobilenext.exe"
+	}
+	return "mobilenext"
+}
+
 func (r release) serve(t *testing.T) string {
 	t.Helper()
 	var packed bytes.Buffer
 	archive := zip.NewWriter(&packed)
-	file, err := archive.Create("mobilenext")
+	file, err := archive.Create(programName())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +61,8 @@ func (r release) serve(t *testing.T) string {
 		case req.URL.Path == "/latest":
 			http.Redirect(w, req, "/tag/v1.2.3", http.StatusFound)
 		case req.URL.Path == "/tag/v1.2.3":
+		case req.URL.Path == "/install.ps1":
+			http.ServeFile(w, req, "install.ps1")
 		case req.URL.Path == files+"checksums.txt" && r.checksums != nil:
 			for _, name := range names {
 				_, _ = w.Write([]byte(r.checksums(packed.Bytes(), name)))
