@@ -43,6 +43,10 @@ type Streams struct {
 	// jobRoot and copyLimit, when set, replace defaultJobRoot and maxCopyBytes in tests.
 	jobRoot   string
 	copyLimit int64
+	// releasesURL and program, when set, replace the download page and the path of this
+	// program in tests.
+	releasesURL string
+	program     string
 }
 
 // jobFolder is the directory in the sandbox where commands keep their files.
@@ -92,6 +96,8 @@ type runtimeEnv struct {
 	// rawOut and rawErr pass on the output of a command in a sandbox, colors and all.
 	rawOut io.Writer
 	rawErr io.Writer
+	// update gets the latest version, when this command checks for one.
+	update chan string
 }
 
 // Run executes one command line and returns the process exit code.
@@ -110,7 +116,9 @@ func Run(ctx context.Context, streams Streams, version string, args []string) in
 	root.SetOut(streams.Out)
 	root.SetErr(streams.Err)
 
-	if cmd, err := root.ExecuteContextC(ctx); err != nil {
+	cmd, err := root.ExecuteContextC(ctx)
+	env.finishUpdateCheck(ctx)
+	if err != nil {
 		return env.reportError(ctx, cmd, err)
 	}
 	return exitOK
@@ -135,6 +143,7 @@ Environment:
   MOBILENEXT_SANDBOX  sandbox to act on, instead of passing --sandbox
   MOBILENEXT_API_URL  API to talk to (default ` + api.DefaultBaseURL + `).
                       MOBILENEXT_TOKEN is sent there, so only name a server you trust
+  MOBILENEXT_NO_UPDATE_CHECK  set to 1 to not look for a newer version once a day
 
 ` + exitCodesHelp,
 		Example: `  mobilenext auth login
@@ -146,7 +155,11 @@ Environment:
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			return env.prepareJQ(cmd.Context())
+			if err := env.prepareJQ(cmd.Context()); err != nil {
+				return err
+			}
+			env.startUpdateCheck(cmd.Context(), cmd)
+			return nil
 		},
 	}
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return &usageError{err: err} })
@@ -154,7 +167,7 @@ Environment:
 	root.PersistentFlags().StringVar(&env.jq, "jq", "", "filter the JSON output with a jq `expression`")
 
 	addCommands(root, newAppCmd(env), newArtifactCmd(env), newAuthCmd(env), newBillingCmd(env),
-		newDeviceCmd(env), newDocsCmd(env), newFileCmd(env), newSandboxCmd(env), newSessionCmd(env))
+		newDeviceCmd(env), newDocsCmd(env), newFileCmd(env), newSandboxCmd(env), newSessionCmd(env), newUpgradeCmd(env))
 	return root
 }
 

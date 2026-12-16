@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -91,6 +92,8 @@ type terminal struct {
 	// jobRoot and copyLimit replace those of the CLI when set.
 	jobRoot   string
 	copyLimit int64
+	// version, releases and program replace those of the CLI when set.
+	version, releases, program string
 	// out and errOut, when set, take stdout and stderr instead.
 	out, errOut io.Writer
 }
@@ -130,7 +133,9 @@ func (tt terminal) runContext(ctx context.Context, args ...string) result {
 		pollInterval: pollInterval,
 		jobRoot:      tt.jobRoot,
 		copyLimit:    tt.copyLimit,
-	}, "test", args)
+		releasesURL:  tt.releases,
+		program:      tt.program,
+	}, cmp.Or(tt.version, "test"), args)
 	return result{exit: exit, stdout: stdout.String(), stderr: stderr.String()}
 }
 

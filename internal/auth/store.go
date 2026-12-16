@@ -83,17 +83,26 @@ type record struct {
 	Keyring bool `json:"keyring,omitempty"`
 }
 
-// NewStore returns the store under the user's config directory: $XDG_CONFIG_HOME, else
-// AppData on Windows and ~/.config everywhere else.
+// NewStore returns the store in the CLI's config directory.
 func NewStore(getenv func(string) string) (*Store, error) {
+	dir, err := ConfigDir(getenv)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{dir: filepath.Join(dir, "hosts")}, nil
+}
+
+// ConfigDir is the CLI's folder in the user's config directory: $XDG_CONFIG_HOME, else AppData
+// on Windows and ~/.config everywhere else.
+func ConfigDir(getenv func(string) string) (string, error) {
 	configHome := getenv("XDG_CONFIG_HOME")
 	if configHome == "" {
 		var err error
 		if configHome, err = defaultConfigHome(); err != nil {
-			return nil, err
+			return "", err
 		}
 	}
-	return &Store{dir: filepath.Join(configHome, "mobilenext", "hosts")}, nil
+	return filepath.Join(configHome, "mobilenext"), nil
 }
 
 func defaultConfigHome() (string, error) {

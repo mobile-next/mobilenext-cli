@@ -10,6 +10,7 @@ import (
 
 	"github.com/mobile-next/mobilenext-cli/internal/api"
 	"github.com/mobile-next/mobilenext-cli/internal/auth"
+	"github.com/mobile-next/mobilenext-cli/internal/upgrade"
 )
 
 // The exit codes documented in exitCodesHelp.
@@ -183,6 +184,8 @@ func classifyLocal(err error) outcome {
 		{errCopyOntoDir, outcome{exitConflict, "destination_is_folder", "end the path in the sandbox with the file name, or remove the folder"}},
 		{errCopyTooLarge, outcome{exitLimit, "file_too_large", ""}},
 		{errFilter, outcome{exitFailure, "jq_failed", "do not repeat a command that changes something just to see its output"}},
+		{errHomebrew, outcome{exitConflict, "installed_by_homebrew", ""}},
+		{upgrade.ErrBadRelease, outcome{exitFailure, "bad_release", "nothing was changed; try again later"}},
 		{api.ErrStalled, outcome{exitTimeout, codeTimeout, "run the command again"}},
 		{context.DeadlineExceeded, outcome{exitTimeout, codeTimeout, "run the command again"}},
 	} {
