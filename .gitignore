@@ -7,3 +7,5 @@
 /screenshot-*.png
 /*.apk
 /*.ipa
+
+.DS_Store
