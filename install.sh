@@ -67,7 +67,8 @@ extract() {
 	if has unzip; then
 		unzip -q "$1" -d "$2"
 	elif has python3; then
-		python3 -m zipfile -e "$1" "$2"
+		# -I, or it would run a zipfile.py from the current folder.
+		python3 -I -m zipfile -e "$1" "$2"
 	else
 		fail "unzip is needed to unpack the download; install it and run this again"
 	fi
@@ -112,7 +113,7 @@ add_to_path() {
 	esac
 
 	if [ "${MOBILENEXT_NO_MODIFY_PATH:-}" != 1 ]; then
-		if [ -f "$profile" ] && grep -qF "$line" "$profile"; then
+		if [ -f "$profile" ] && grep -qxF "$line" "$profile"; then
 			say "Open a new terminal to use it, or run:"
 		elif mkdir -p "$(dirname "$profile")" 2>/dev/null && printf '\n%s\n' "$line" 2>/dev/null >>"$profile"; then
 			say "Added it to your PATH in $profile. Open a new terminal, or run:"
@@ -166,9 +167,9 @@ main() {
 	*:* | *"
 "*) fail "$dir cannot be in PATH, because of a character in its name" ;;
 	esac
-	mkdir -p "$dir" || fail "could not create $dir"
+	mkdir -p -- "$dir" || fail "could not create $dir"
 	# An absolute path, as it goes into PATH.
-	dir=$(cd "$dir" && pwd)
+	dir=$(unset CDPATH && cd -- "$dir" && pwd)
 	# The folders above a relative path can have one too.
 	case "$dir" in
 	*:* | *"

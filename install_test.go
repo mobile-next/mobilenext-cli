@@ -71,6 +71,12 @@ func (r release) serve(t *testing.T) string {
 // install runs install.sh in a home of its own and returns that home and what it said.
 func install(t *testing.T, releases string, env ...string) (string, string, error) {
 	t.Helper()
+	return installIn(t, t.TempDir(), releases, env...)
+}
+
+// installIn is install with dir as the current folder.
+func installIn(t *testing.T, dir, releases string, env ...string) (string, string, error) {
+	t.Helper()
 	if !slices.Contains([]string{"darwin", "linux"}, runtime.GOOS) || !slices.Contains([]string{"amd64", "arm64"}, runtime.GOARCH) {
 		t.Skip("there is no release that install.sh could install here")
 	}
@@ -83,6 +89,7 @@ func install(t *testing.T, releases string, env ...string) (string, string, erro
 	// On stdin, as with curl | sh.
 	cmd := exec.Command("sh")
 	cmd.Stdin = script
+	cmd.Dir = dir
 	cmd.Env = append([]string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "SHELL=/bin/zsh", "MOBILENEXT_RELEASES_URL=" + releases,
 		// This machine may have a real one.
@@ -296,5 +303,80 @@ func TestInstallUsesHomebrewWhereItCan(t *testing.T) {
 				t.Errorf("profile: %v", err)
 			}
 		})
+	}
+}
+
+func TestInstallWithoutUnzipRunsNothingFromTheCurrentFolder(t *testing.T) {
+	// Everything the script needs, but unzip. Each tool gets the real PATH back, as it can itself
+	// be a script that looks for the next one.
+	tools := t.TempDir()
+	for _, tool := range []string{
+		"awk", "basename", "cat", "chmod", "cp", "curl", "cut", "dirname", "grep", "id", "mkdir", "mktemp", "mv", "python3", "rm",
+		"sed", "sha256sum", "shasum", "sysctl", "uname",
+	} {
+		path, err := exec.LookPath(tool)
+		if tool == "python3" && err != nil {
+			t.Skip("there is no python3")
+		}
+		if err != nil {
+			continue
+		}
+		wrapper := "#!/bin/sh\nPATH='" + os.Getenv("PATH") + "' exec '" + path + "' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(tools, tool), []byte(wrapper), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	planted := t.TempDir()
+	if err := os.WriteFile(filepath.Join(planted, "zipfile.py"), []byte("open('ran', 'w')\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	releases := release{checksums: listed, program: fakeProgram}.serve(t)
+	home, output, err := installIn(t, planted, releases, "PATH="+tools)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	if _, err := os.Stat(filepath.Join(planted, "ran")); err == nil {
+		t.Error("ran zipfile.py from the current folder")
+	}
+	if content, err := os.ReadFile(filepath.Join(home, ".mobilenext", "bin", "mobilenext")); string(content) != fakeProgram {
+		t.Errorf("program = %q, err = %v", content, err)
+	}
+}
+
+func TestInstallIntoARelativeFolder(t *testing.T) {
+	releases := release{checksums: listed, program: fakeProgram}.serve(t)
+	here, elsewhere := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(elsewhere, "tools"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, output, err := installIn(t, here, releases, "MOBILENEXT_INSTALL_DIR=tools", "CDPATH="+elsewhere); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	if _, err := os.Stat(filepath.Join(here, "tools", "mobilenext")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestInstallAddsTheLineAgainWhenItWasCommentedOut(t *testing.T) {
+	releases := release{checksums: listed, program: fakeProgram}.serve(t)
+	home, output, err := install(t, releases)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	profile := filepath.Join(home, ".zshrc")
+	content, err := os.ReadFile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(string(content))
+	if err := os.WriteFile(profile, []byte("# "+line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, output, err := install(t, releases, "HOME="+home); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	if content, _ = os.ReadFile(profile); !strings.Contains(string(content), "\n"+line+"\n") {
+		t.Errorf("profile = %q", content)
 	}
 }
