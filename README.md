@@ -49,6 +49,7 @@ mobilenext device release                     # stops the paid minutes
 | `sandbox` | `allocate`, `list`, `get`, `release`, `exec`, `push`, `pull` |
 | `artifact` | `list`, `get`, `download`, `delete` |
 | `billing` | `balance`, `usage` |
+| `upgrade` | upgrades the command line itself; `--check` only looks |
 
 Device commands act on `--device`, else `$MOBILENEXT_DEVICE`, else your only device. Sandbox
 commands do the same with `--sandbox` and `$MOBILENEXT_SANDBOX`.
@@ -68,6 +69,13 @@ reference on one page.
 ```sh
 file=$(mobilenext file upload ./app.apk --jq .id)
 ```
+
+## Upgrading
+
+`mobilenext upgrade` installs the latest release, after checking it against the checksums of that
+release. Once a day, a command also looks for a newer version on GitHub and says so on stderr. It
+does that in a terminal and for coding agents, not in scripts or CI. Set
+`MOBILENEXT_NO_UPDATE_CHECK=1` to turn it off.
 
 ## Releasing
 
