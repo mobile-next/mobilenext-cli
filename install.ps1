@@ -64,9 +64,10 @@
             if ($file -eq $name) { $sum }
         }
         if (-not $want) { throw "checksums.txt does not list $name; nothing was installed." }
-        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $want) {
-            throw "$name does not match its checksum; nothing was installed."
-        }
+        # Not Get-FileHash: Windows PowerShell cannot load it when PowerShell 7 started it.
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        $got = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($zip))).Replace('-', '')
+        if ($got -ne $want) { throw "$name does not match its checksum; nothing was installed." }
 
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::ExtractToDirectory($zip, [IO.Path]::Combine($temp, 'out'))
