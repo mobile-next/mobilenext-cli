@@ -495,6 +495,25 @@ func TestOnlyASessionUUIDGetsALink(t *testing.T) {
 			t.Errorf("%q: link = %q", id, got)
 		}
 	}
+
+	// A password or a query in the API's address is never printed; a path is kept.
+	secret, err := url.Parse("https://user:hunter2@fleet.example.com/api/?token=abc#frag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionWebURL(secret, sessionID); got != "https://fleet.example.com/api/dashboard/sessions/"+sessionID {
+		t.Errorf("link = %q", got)
+	}
+}
+
+func TestAllocateLinksTheSessionAlsoWhenTheAnswerLeavesItOut(t *testing.T) {
+	ready := `{"allocationId":"` + allocationID + `","device":{"id":"` + serial + `","name":"iPhone 16","platform":"ios",` +
+		`"state":"online","provider":{"type":"mobilenext","allocationId":"` + allocationID + `"}}}`
+	fake, user := allocateAPI(t, nil, ready)
+	got := user.run("device", "allocate", "--platform", "ios")
+	got.expectExit(t, exitOK)
+	expectContains(t, got.stdout, `"sessionId":"`+sessionID+`"`)
+	expectContains(t, got.stdout, `"webUrl":"`+fake.URL+"/dashboard/sessions/"+sessionID+`"`)
 }
 
 func TestAllocateReturnsADeviceThatIsAlreadyRunning(t *testing.T) {
