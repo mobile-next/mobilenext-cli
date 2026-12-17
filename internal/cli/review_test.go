@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -10,39 +9,12 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/zalando/go-keyring"
 
 	"github.com/mobile-next/mobilenext-cli/internal/api"
 	"github.com/mobile-next/mobilenext-cli/internal/auth"
 )
-
-func deleteAPI(t *testing.T) *fakeAPI {
-	t.Helper()
-	return newFakeAPI(t, map[string]http.HandlerFunc{"DELETE /api/v1/files/" + fileID: respond(http.StatusNoContent, "")})
-}
-
-func TestAJQMistakeIsFoundBeforeAnythingIsDeleted(t *testing.T) {
-	fake := deleteAPI(t)
-	for _, expression := range []string{".[", "no_such_function", "$nope"} {
-		loggedIn(fake).run("file", "delete", fileID, "--yes", "--jq", expression).expectExit(t, exitUsage)
-	}
-	if len(fake.requests) != 0 {
-		t.Fatalf("the API was called: %s", fake.routes())
-	}
-
-	// One that only shows on the data cannot be found first, so it says the delete happened.
-	got := loggedIn(fake).run("file", "delete", fileID, "--yes", "--jq", ".id.nope")
-	got.expectExit(t, exitFailure)
-	expectContains(t, got.stderr, "the command worked")
-}
-
-func TestAnEndlessJQExpressionStopsOnCtrlC(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	loggedIn(deleteAPI(t)).runContext(ctx, "file", "delete", fileID, "--yes", "--jq", "def f: f; f").expectExit(t, exitInterrupted)
-}
 
 func TestNamesCannotControlTheTerminal(t *testing.T) {
 	rightToLeft, csi := string(rune(0x202e)), string(rune(0x9b))
@@ -52,7 +24,7 @@ func TestNamesCannotControlTheTerminal(t *testing.T) {
 	})
 	person := loggedIn(fake)
 	person.interactive = true
-	for _, args := range [][]string{{"app", "list"}, {"app", "list", "--json"}, {"app", "list", "--jq", ".data[].name"}} {
+	for _, args := range [][]string{{"app", "list"}, {"app", "list", "--json"}} {
 		got := person.run(args...)
 		got.expectExit(t, exitOK)
 		if strings.ContainsAny(got.stdout+got.stderr, "\x1b"+csi+rightToLeft) {
@@ -64,7 +36,7 @@ func TestNamesCannotControlTheTerminal(t *testing.T) {
 	}
 
 	// A program gets the value as it is.
-	if got := loggedIn(fake).run("app", "list", "--jq", ".data[].name"); !strings.Contains(got.stdout, "\x1b[2J") {
+	if got := picked(t, loggedIn(fake).run("app", "list"), ".data[].name"); !strings.Contains(got.stdout, "\x1b[2J") {
 		t.Errorf("stdout = %q", got.stdout)
 	}
 }
@@ -369,7 +341,7 @@ func TestEveryHintIsACommandThatCanBeRun(t *testing.T) {
 		hints = append(hints, known.hint)
 	}
 	for _, err := range []error{
-		errNoDevice, errNotYourDevice, errStaleRef, errStillStarting, errAllocateTimeout, errAllocateFailed, errFilter,
+		errNoDevice, errNotYourDevice, errStaleRef, errStillStarting, errAllocateTimeout, errAllocateFailed,
 		api.ErrStalled, auth.ErrNotLoggedIn,
 	} {
 		hint := env.classify(t.Context(), nil, err).hint

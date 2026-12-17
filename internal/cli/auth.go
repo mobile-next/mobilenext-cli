@@ -244,7 +244,7 @@ func newAuthStatusCmd(env *runtimeEnv) *cobra.Command {
 	return &cobra.Command{
 		Use:     "status",
 		Short:   "Show who is logged in, and the organization in use",
-		Example: `  mobilenext auth status --jq .user.organization`,
+		Example: `  mobilenext auth status --json`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			base, credential, err := env.credential()

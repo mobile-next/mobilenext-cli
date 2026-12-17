@@ -66,8 +66,7 @@ JSON: {"id","name","platform","version","state","allocationId","sessionId",...}`
 		Example: `  mobilenext device allocate --platform android
   mobilenext device allocate --platform ios --version ">=18" --version "<26" --name "Apple iPhone 16*"
   mobilenext device allocate --platform android --name "*Pixel 9*"
-  mobilenext device allocate --app ./Shop.ipa --launch
-  export ` + deviceEnv + `=$(mobilenext device allocate --platform ios --jq .id)`,
+  mobilenext device allocate --app ./Shop.ipa --launch`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error { return runAllocate(cmd.Context(), env, flags) },
 	}

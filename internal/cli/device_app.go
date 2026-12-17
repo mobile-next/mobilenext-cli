@@ -31,7 +31,7 @@ func newDeviceAppListCmd(env *runtimeEnv) *cobra.Command {
 		Long: `List the apps on the device.
 
 JSON: {"object":"list","data":[{"bundleId","name","version","buildNumber"}]}`,
-		Example: `  mobilenext device app list --jq '.data[].bundleId'`,
+		Example: `  mobilenext device app list --json`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			control, err := env.control(cmd.Context())

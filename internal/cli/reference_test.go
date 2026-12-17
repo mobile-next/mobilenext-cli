@@ -88,7 +88,7 @@ func TestTheFullReferenceCoversEveryCommandOnce(t *testing.T) {
 	for _, want := range []string{"Exit codes:", "--device id", "--expires-in duration", "mobilenext device io tap @e5"} {
 		expectContains(t, got.stdout, want)
 	}
-	if count := strings.Count(got.stdout, "--jq expression"); count != 1 {
+	if count := strings.Count(got.stdout, "output JSON (the default"); count != 1 {
 		t.Errorf("the global flags are repeated %d times", count)
 	}
 

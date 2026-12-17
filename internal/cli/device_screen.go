@@ -172,7 +172,7 @@ The output is text even when piped. --json has every field, including positions.
 
 JSON: {"elements":[{"ref","type","label","text","rect":{"x","y","width","height"},"children",...}]}`,
 		Example: `  mobilenext device snapshot
-  mobilenext device snapshot --jq '.. | objects | select(.label? == "Sign in") | .ref'`,
+  mobilenext device snapshot --json`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			control, err := env.control(cmd.Context())

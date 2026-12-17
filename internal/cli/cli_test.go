@@ -179,7 +179,6 @@ func TestWrongUsageExitsTwoWithoutCallingTheAPI(t *testing.T) {
 		"file update " + fileID,
 		"file update " + fileID + " --expires-in 1m",
 		"file delete " + fileID,
-		"file delete " + fileID + " --yes --jq .[",
 	} {
 		got := loggedIn(fake).run(strings.Fields(line)...)
 		if got.exit != exitUsage {
@@ -239,7 +238,7 @@ func TestSessionListSendsItsFiltersAndFollowsEveryPage(t *testing.T) {
 			respond(http.StatusOK, `{"object":"list","data":[{"id":"two","devices":[]}]}`)(w, r)
 		},
 	})
-	got := loggedIn(fake).run("session", "list", "--mine", "--active", "--days", "7", "--platform", "ios", "--all", "--jq", ".data[].id")
+	got := picked(t, loggedIn(fake).run("session", "list", "--mine", "--active", "--days", "7", "--platform", "ios", "--all"), ".data[].id")
 	got.expectExit(t, exitOK)
 	if got.stdout != "one\ntwo\n" {
 		t.Fatalf("stdout = %q", got.stdout)
@@ -270,7 +269,7 @@ func TestASessionShowsItsSandboxesUnderEitherName(t *testing.T) {
 			"GET /api/v1/sessions/" + sessionID: respond(http.StatusOK, tt.body),
 			"GET /api/v1/sessions":              respond(http.StatusOK, tt.body),
 		})
-		if got := loggedIn(fake).run(append(tt.args, "--jq", tt.filter)...); got.stdout != "mac-1\n" {
+		if got := picked(t, loggedIn(fake).run(tt.args...), tt.filter); got.stdout != "mac-1\n" {
 			t.Errorf("%s: stdout = %q", name, got.stdout)
 		}
 		if got := loggedIn(fake).run(tt.args...); strings.Contains(got.stdout, "instances") {
@@ -457,7 +456,7 @@ func TestLoginStatusAndLogout(t *testing.T) {
 		}
 		user.run("auth", "login", "--with-token", storage.flag).expectExit(t, exitOK)
 
-		status := user.run("auth", "status", "--jq", ".user.email, .user.organization, .source")
+		status := picked(t, user.run("auth", "status"), ".user.email, .user.organization, .source")
 		if want := "dev@example.com\no2\n" + storage.source + "\n"; status.stdout != want {
 			t.Fatalf("status = %q, want %q", status.stdout, want)
 		}
@@ -565,4 +564,52 @@ func TestALoginNamesItsOrganization(t *testing.T) {
 		user.interactive = true
 		expectContains(t, user.run("auth", "status").stdout, "Organization   "+want+"\n")
 	}
+}
+
+// picked keeps only the values at these paths of each JSON value the command printed, one a
+// line and strings bare: ".id, .user.email" or ".data[].id".
+func picked(t *testing.T, r result, paths string) result {
+	t.Helper()
+	var lines strings.Builder
+	decoder := json.NewDecoder(strings.NewReader(r.stdout))
+	for decoder.More() {
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatalf("stdout is not JSON: %v\n%s", err, r.stdout)
+		}
+		for path := range strings.SplitSeq(paths, ", ") {
+			for _, found := range walk([]any{value}, strings.Split(strings.TrimPrefix(path, "."), ".")) {
+				if text, isText := found.(string); isText {
+					lines.WriteString(text + "\n")
+					continue
+				}
+				encoded, err := json.Marshal(found)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines.WriteString(string(encoded) + "\n")
+			}
+		}
+	}
+	r.stdout = lines.String()
+	return r
+}
+
+func walk(values []any, keys []string) []any {
+	if len(keys) == 0 {
+		return values
+	}
+	key, each := strings.CutSuffix(keys[0], "[]")
+	var next []any
+	for _, value := range values {
+		object, _ := value.(map[string]any)
+		child := object[key]
+		if !each {
+			next = append(next, child)
+			continue
+		}
+		items, _ := child.([]any)
+		next = append(next, items...)
+	}
+	return walk(next, keys[1:])
 }

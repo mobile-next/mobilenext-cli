@@ -269,7 +269,7 @@ func TestCopyInAndOut(t *testing.T) {
 			if err := os.WriteFile("it's here.bin", data, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			got := user.run("sandbox", "push", "it's here.bin", "~/new folder/", "--jq", ".to, .bytes")
+			got := picked(t, user.run("sandbox", "push", "it's here.bin", "~/new folder/"), ".to, .bytes")
 			got.expectExit(t, exitOK)
 			there := filepath.Join(mac.home, "new folder", "it's here.bin")
 			if want := fmt.Sprintf("%s\n%d\n", there, len(data)); got.stdout != want {
@@ -415,7 +415,7 @@ func TestAllocateASandboxWaitsInLineAndUntilItIsReady(t *testing.T) {
 	fake, user := sandboxAllocateAPI(t, []http.HandlerFunc{
 		respond(http.StatusAccepted, queuedAnswer), respond(http.StatusCreated, sandboxJSON(sandboxID, "provisioning")),
 	}, "provisioning", "ready")
-	got := user.run("sandbox", "allocate", "--jq", ".id, .status, .session")
+	got := picked(t, user.run("sandbox", "allocate"), ".id, .status, .session")
 	got.expectExit(t, exitOK)
 	if want := sandboxID + "\nready\n" + sessionID + "\n"; got.stdout != want {
 		t.Fatalf("stdout = %q, want %q", got.stdout, want)
@@ -878,11 +878,11 @@ func TestSandboxCommandsSeeEveryPage(t *testing.T) {
 	}
 	one, other := sandboxJSON(sandboxID, "ready"), sandboxJSON(otherSandboxID, "ready")
 
-	got := pages(one, other).run("sandbox", "list", "--jq", ".data[].id")
+	got := picked(t, pages(one, other).run("sandbox", "list"), ".data[].id")
 	if want := sandboxID + "\n" + otherSandboxID + "\n"; got.stdout != want {
 		t.Errorf("list: %q", got.stdout)
 	}
-	if got := pages("", one).run("sandbox", "get", "--jq", ".id"); got.stdout != sandboxID+"\n" {
+	if got := picked(t, pages("", one).run("sandbox", "get"), ".id"); got.stdout != sandboxID+"\n" {
 		t.Errorf("the only one is on the second page: %q", got.stdout)
 	}
 	several := pages(one, other).run("sandbox", "get")

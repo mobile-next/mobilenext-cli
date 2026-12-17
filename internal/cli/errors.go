@@ -188,7 +188,6 @@ func classifyLocal(err error) outcome {
 		{errCopyMissing, outcome{exitNotFound, "file_not_found", "a path is relative to the home of the build user, or absolute"}},
 		{errCopyOntoDir, outcome{exitConflict, "destination_is_folder", "end the path in the sandbox with the file name, or remove the folder"}},
 		{errCopyTooLarge, outcome{exitLimit, "file_too_large", ""}},
-		{errFilter, outcome{exitFailure, "jq_failed", "do not repeat a command that changes something just to see its output"}},
 		{errHomebrew, outcome{exitConflict, "installed_by_homebrew", ""}},
 		{upgrade.ErrBadRelease, outcome{exitFailure, "bad_release", "nothing was changed; try again later"}},
 		{api.ErrStalled, outcome{exitTimeout, codeTimeout, "run the command again"}},

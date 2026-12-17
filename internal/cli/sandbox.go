@@ -12,9 +12,6 @@ import (
 	"github.com/mobile-next/mobilenext-cli/internal/api"
 )
 
-// sandboxEnv names the sandbox to act on when --sandbox does not.
-const sandboxEnv = "MOBILENEXT_SANDBOX"
-
 var (
 	errNoSandbox       = errors.New("you have no sandbox")
 	errNotYourSandbox  = errors.New("not a running sandbox of this organization")
@@ -29,7 +26,7 @@ func newSandboxCmd(env *runtimeEnv) *cobra.Command {
 		Long: `Build apps on a Mac in the cloud. A sandbox is a fresh Mac with Xcode, git and gh. git and gh
 are signed in to the GitHub repositories your organization connected in the web console.
 
-Commands act on --sandbox, else on $` + sandboxEnv + `, else on your only sandbox.
+Commands act on --sandbox, else on your only sandbox. With several, --sandbox is required.
 
 Release a sandbox when you are done. It also ends on its own after a few hours, and everything
 on it is deleted, so copy out what you need.
@@ -46,14 +43,11 @@ Sandboxes are not open to every account yet.`,
 }
 
 func sandboxFlag(env *runtimeEnv, cmd *cobra.Command) {
-	cmd.Flags().Var(&idValue{target: &env.sandbox}, "sandbox", "sandbox `id` (default $"+sandboxEnv+", or your only sandbox)")
+	cmd.Flags().Var(&idValue{target: &env.sandbox}, "sandbox", "sandbox `id` (default: your only sandbox)")
 }
 
 func (e *runtimeEnv) chosenSandbox() string {
-	if e.sandbox != "" {
-		return e.sandbox
-	}
-	return e.Getenv(sandboxEnv)
+	return e.sandbox
 }
 
 // sandboxArg takes at most one sandbox id, as an argument or with --sandbox.
@@ -129,7 +123,7 @@ you allocated yourself.
 JSON: {"object":"list","data":[{"id","status","os","image","session","user","userName","userEmail",
 "createdAt"}]}. "session" is null for a sandbox that belongs to a chat. "user", "userName" and
 "userEmail" are there when the server sends them.`,
-		Example: `  mobilenext sandbox list --mine --jq '.data[].id'`,
+		Example: `  mobilenext sandbox list --mine --json`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := env.client()
@@ -160,7 +154,7 @@ func newSandboxGetCmd(env *runtimeEnv) *cobra.Command {
 
 JSON: {"id","status","os","image","session","user","userName","userEmail","createdAt"}, as in
 ` + "`mobilenext sandbox list`.",
-		Example: `  mobilenext sandbox get --jq .status`,
+		Example: `  mobilenext sandbox get <sandbox-id> --json`,
 		Args:    sandboxArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := env.client()

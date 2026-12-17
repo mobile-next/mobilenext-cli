@@ -62,14 +62,14 @@ mobilenext device release                     # stops the paid minutes
 | `billing` | `balance`, `usage` |
 | `upgrade` | upgrades the command line itself; `--check` only looks |
 
-Device commands act on `--device`, else `$MOBILENEXT_DEVICE`, else your only device. Sandbox
-commands do the same with `--sandbox` and `$MOBILENEXT_SANDBOX`.
+Device commands act on `--device`, else your only device. Sandbox commands do the same with
+`--sandbox`. With two or more, the flag is required.
 
 ## Scripts and CI
 
 Set `MOBILENEXT_TOKEN` to an API key instead of logging in.
 
-Output is JSON when piped, or with `--json`, and `--jq` filters it. The exceptions are
+Output is JSON when piped, or with `--json`. The exceptions are
 `device snapshot`, `docs` and `auth token`, which print text, and `--output -`, which writes
 the bytes of a file. `sandbox exec` passes on the output and the exit code of the command. Errors are then JSON on
 stderr: `{"error":{"code","message","hint"}}`, where `hint` says what to run next.
@@ -78,7 +78,7 @@ terminal. `mobilenext help exit-codes` lists the exit codes, and `mobilenext doc
 reference on one page.
 
 ```sh
-file=$(mobilenext file upload ./app.apk --jq .id)
+mobilenext file upload ./app.apk --json
 ```
 
 ## Upgrading

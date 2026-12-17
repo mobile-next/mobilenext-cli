@@ -37,7 +37,7 @@ returned, with its original name and build details.
 
 JSON: the file, as in ` + "`mobilenext file get`" + `.`,
 		Example: `  mobilenext file upload ./app-release.apk
-  mobilenext file upload ./Shop.ipa --branch main --commit 3dbd301 --expires-in 24h --jq .id`,
+  mobilenext file upload ./Shop.ipa --branch main --commit 3dbd301 --expires-in 24h --json`,
 		Args: exactArgs("path"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed(expiresInFlag) {
@@ -86,7 +86,7 @@ func newFileListCmd(env *runtimeEnv) *cobra.Command {
 
 JSON: {"object":"list","data":[{"id","status","platform","bundleId","version","build",...}],"nextCursor"}`,
 		Example: `  mobilenext file list --bundle-id com.acme.shop
-  mobilenext file list --app <app-id> --branch main --limit 1 --jq '.data[0].id'`,
+  mobilenext file list --app <app-id> --branch main --limit 1 --json`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := checkPlatform(filter.Platform); err != nil {
@@ -255,7 +255,7 @@ func newFileUsageCmd(env *runtimeEnv) *cobra.Command {
 	return &cobra.Command{
 		Use:     "usage",
 		Short:   "Show how much storage your organization uses",
-		Example: `  mobilenext file usage --jq .usedBytes`,
+		Example: `  mobilenext file usage --json`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := env.client()

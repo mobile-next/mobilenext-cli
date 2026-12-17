@@ -41,7 +41,7 @@ Ctrl-C, or running out of --timeout, gives back a sandbox that is still starting
 JSON: {"id","status","os","image","session","user","createdAt"}. "user" is null when the server does
 not send it.`,
 		Example: `  mobilenext sandbox allocate
-  export ` + sandboxEnv + `=$(mobilenext sandbox allocate --jq .id)`,
+  mobilenext sandbox allocate --session <session-id> --json`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error { return runSandboxAllocate(cmd.Context(), env, flags) },
 	}

@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/itchyny/gojq"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -88,9 +87,6 @@ type runtimeEnv struct {
 
 	version string
 	json    bool
-	jq      string
-	// filter runs --jq.
-	filter  func(value any) gojq.Iter
 	device  string
 	sandbox string
 	// rawOut and rawErr pass on the output of a command in a sandbox, colors and all.
@@ -139,8 +135,6 @@ A few commands print text or bytes whatever the output is; their help says so.
 
 Environment:
   MOBILENEXT_TOKEN    API key or token to use instead of the stored login
-  MOBILENEXT_DEVICE   device to act on, instead of passing --device
-  MOBILENEXT_SANDBOX  sandbox to act on, instead of passing --sandbox
   MOBILENEXT_API_URL  API to talk to (default ` + api.DefaultBaseURL + `).
                       MOBILENEXT_TOKEN is sent there, so only name a server you trust
   MOBILENEXT_NO_UPDATE_CHECK  set to 1 to not look for a newer version once a day
@@ -150,21 +144,17 @@ Environment:
   mobilenext device allocate --platform android --app ./app-release.apk --launch
   mobilenext device snapshot
   mobilenext device io tap @e5
-  mobilenext session list --active --jq '.data[].id'`,
+  mobilenext session list --active --json`,
 		Version:       env.version,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			if err := env.prepareJQ(cmd.Context()); err != nil {
-				return err
-			}
 			env.startUpdateCheck(cmd.Context(), cmd)
 			return nil
 		},
 	}
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return &usageError{err: err} })
 	root.PersistentFlags().BoolVar(&env.json, "json", false, "output JSON (the default when stdout is not a terminal)")
-	root.PersistentFlags().StringVar(&env.jq, "jq", "", "filter the JSON output with a jq `expression`")
 
 	addCommands(root, newAppCmd(env), newArtifactCmd(env), newAuthCmd(env), newBillingCmd(env),
 		newDeviceCmd(env), newDocsCmd(env), newFileCmd(env), newSandboxCmd(env), newSessionCmd(env), newUpgradeCmd(env), newExitCodesTopic())

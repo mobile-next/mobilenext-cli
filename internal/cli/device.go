@@ -16,9 +16,6 @@ import (
 	"github.com/mobile-next/mobilenext-cli/internal/api"
 )
 
-// deviceEnv names the device to act on when --device does not.
-const deviceEnv = "MOBILENEXT_DEVICE"
-
 var (
 	errNoDevice      = errors.New("you have no device")
 	errNotYourDevice = errors.New("not one of your devices")
@@ -33,8 +30,8 @@ func newDeviceCmd(env *runtimeEnv) *cobra.Command {
 		Short: "Allocate real phones and control them",
 		Long: `Allocate real phones and control them.
 
-Commands act on --device, else on $` + deviceEnv + `, else on your only device in the
-organization you are logged in to.
+Commands act on --device, else on your only device in the organization you are logged in
+to. With several, --device is required.
 
 A device uses paid minutes until you release it. One that gets no command for about
 10 minutes is released for you.`,
@@ -59,14 +56,11 @@ func deviceFlag(env *runtimeEnv, cmd *cobra.Command) {
 	if cmd.HasSubCommands() {
 		flags = cmd.PersistentFlags()
 	}
-	flags.Var(&idValue{target: &env.device}, "device", "device `id` (default $"+deviceEnv+", or your only device)")
+	flags.Var(&idValue{target: &env.device}, "device", "device `id` (default: your only device)")
 }
 
 func (e *runtimeEnv) chosenDevice() string {
-	if e.device != "" {
-		return e.device
-	}
-	return e.Getenv(deviceEnv)
+	return e.device
 }
 
 // control returns the controls of the device to act on. A device named by its serial is not
@@ -217,7 +211,7 @@ func newDeviceListCmd(env *runtimeEnv) *cobra.Command {
 starting. Teammates' devices are not listed; see ` + "`mobilenext session list --active`" + `.
 
 JSON: {"object":"list","data":[{"id","name","platform","version","state","allocationId","sessionId",...}]}`,
-		Example: `  mobilenext device list --jq '.data[].id'`,
+		Example: `  mobilenext device list --json`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := env.client()
@@ -250,7 +244,7 @@ func newDeviceGetCmd(env *runtimeEnv) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "get [device-id]",
 		Short:   "Show one device you hold",
-		Example: `  mobilenext device get --jq .sessionId`,
+		Example: `  mobilenext device get <device-id> --json`,
 		Args:    optionalArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := env.client()
