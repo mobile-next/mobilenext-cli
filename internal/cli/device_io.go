@@ -26,9 +26,6 @@ const (
 
 var errStaleRef = errors.New("no such ref on the screen")
 
-// hintActionDone keeps an agent from repeating an action whose --snapshot failed.
-const hintActionDone = "the action was done, so do not repeat it; run `mobilenext device snapshot` to see the screen"
-
 // done is the output of an action: its status, and with --snapshot the screen after it.
 type done struct {
 	Status   string        `json:"status"`
@@ -42,7 +39,14 @@ func (e *runtimeEnv) printDone(ctx context.Context, control *api.Control, messag
 	}
 	snapshot, text, err := e.readScreen(ctx, control, false)
 	if err != nil {
-		return withHint(fmt.Errorf("the action was done, but the snapshot failed: %w", err), hintActionDone)
+		if ctx.Err() != nil {
+			return err
+		}
+		// The action was done, so the command succeeds without the screen: a failure could be
+		// retried, and the action done twice.
+		e.notify(fmt.Sprintf("Warning: the snapshot failed (%v). Run `mobilenext device snapshot --device %s` to see the screen.",
+			err, control.DeviceID()))
+		return e.print(done{Status: "ok"}, [][]string{{message}})
 	}
 	if snapshot != nil {
 		return e.print(done{Status: "ok", Snapshot: snapshot}, nil)
@@ -61,7 +65,8 @@ looked up on the screen as it is now, so take a new snapshot after the screen ch
 
 --snapshot prints the screen once the action is done, as ` + "`mobilenext device snapshot`" + ` does: text
 even when piped, unless you pass --json. It saves a second command after every action. There is
-no need to wait first: a snapshot waits for the screen to settle.
+no need to wait first: a snapshot waits for the screen to settle. If the snapshot fails, the
+action still succeeds, without the screen, and a warning says so.
 
 JSON: {"status":"ok"}, except where a command says otherwise. With --snapshot:
 {"status":"ok","snapshot":{"elements":[...]}}`,

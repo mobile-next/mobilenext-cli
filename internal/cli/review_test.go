@@ -336,8 +336,7 @@ func TestNameFilters(t *testing.T) {
 func TestEveryHintIsACommandThatCanBeRun(t *testing.T) {
 	env := &runtimeEnv{}
 	outcomes := apiOutcomes()
-	hints := make([]string, 0, 1+len(outcomes))
-	hints = append(hints, hintActionDone)
+	hints := make([]string, 0, len(outcomes))
 	for _, known := range outcomes {
 		hints = append(hints, known.hint)
 	}

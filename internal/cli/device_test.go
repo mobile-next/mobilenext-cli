@@ -192,15 +192,21 @@ func TestWithoutTheSnapshotFlagNoSnapshotIsTaken(t *testing.T) {
 	}
 }
 
-func TestAFailedSnapshotSaysTheActionWasDone(t *testing.T) {
-	fake, user := deviceAPI(t, answers{"device.io.tap": {`{"status":"ok"}`}, "device.dump.ui": {"error:-32603"}})
-	got := user.run("device", "io", "tap", "1,2", "--snapshot", "--device", serial)
-	if got.exit == exitOK {
-		t.Fatalf("exit = 0, stdout: %s", got.stdout)
-	}
-	expectContains(t, got.stderr, `"hint":"`+hintActionDone+`"`)
-	if calls := fake.rpcCalls(t); calls[0].Method != "device.io.tap" {
-		t.Fatalf("sent %v", calls)
+func TestAFailedSnapshotStillReportsTheActionAsDone(t *testing.T) {
+	for _, flags := range [][]string{nil, {"--json"}} {
+		fake, user := deviceAPI(t, answers{"device.io.tap": {`{"status":"ok"}`}, "device.dump.ui": {"error:-32603"}})
+		got := user.run(append([]string{"device", "io", "tap", "1,2", "--snapshot", "--device", serial}, flags...)...)
+		// A failure could be retried, and tap twice.
+		got.expectExit(t, exitOK)
+		if got.stdout != `{"status":"ok"}`+"\n" {
+			t.Errorf("%v: stdout = %q", flags, got.stdout)
+		}
+		expectContains(t, got.stderr, "Warning: the snapshot failed")
+		// The way to the screen names the device, which may not be the only one.
+		expectContains(t, got.stderr, "`mobilenext device snapshot --device "+serial+"`")
+		if calls := fake.rpcCalls(t); calls[0].Method != "device.io.tap" {
+			t.Fatalf("sent %v", calls)
+		}
 	}
 }
 
