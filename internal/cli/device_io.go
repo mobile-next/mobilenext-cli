@@ -46,7 +46,7 @@ looked up on the screen as it is now, so take a new snapshot after the screen ch
 
 --snapshot prints the screen once the action is done, as ` + "`mobilenext device snapshot`" + ` does: text
 even when piped, unless you pass --json. It saves a second command after every action. There is
-no need to wait first: a snapshot waits for the screen to settle on Android.
+no need to wait first: a snapshot waits for the screen to settle.
 
 JSON: {"status":"ok"}, except where a command says otherwise. With --snapshot:
 {"status":"ok","snapshot":{"elements":[...]}}`,
