@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -462,6 +463,37 @@ func TestAllocateSaysHowLongThePlatformTakesToStart(t *testing.T) {
 		got := user.run("device", "allocate", "--platform", platform)
 		got.expectExit(t, exitOK)
 		expectContains(t, got.stderr, want)
+	}
+}
+
+func TestAllocateLinksToTheSessionsPage(t *testing.T) {
+	fake, user := allocateAPI(t, answers{"devices.list": {devicesJSON(deviceJSON(serial, "online"))}}, startingAnswer)
+	page := fake.URL + "/dashboard/sessions/" + sessionID
+
+	got := user.run("device", "allocate", "--platform", "ios")
+	got.expectExit(t, exitOK)
+	expectContains(t, got.stdout, `"webUrl":"`+page+`"`)
+	expectContains(t, got.stdout, `"id":"`+serial+`"`)
+
+	fake, user = allocateAPI(t, answers{"devices.list": {devicesJSON(deviceJSON(serial, "online"))}}, startingAnswer)
+	user.interactive = true
+	got = user.run("device", "allocate", "--platform", "ios")
+	got.expectExit(t, exitOK)
+	expectContains(t, got.stdout, fake.URL+"/dashboard/sessions/"+sessionID)
+}
+
+func TestOnlyASessionUUIDGetsALink(t *testing.T) {
+	base, err := url.Parse("https://app.mobilenext.ai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionWebURL(base, sessionID); got != "https://app.mobilenext.ai/dashboard/sessions/"+sessionID {
+		t.Errorf("link = %q", got)
+	}
+	for _, id := range []string{"", "../billing", "abc"} {
+		if got := sessionWebURL(base, id); got != "" {
+			t.Errorf("%q: link = %q", id, got)
+		}
 	}
 }
 
