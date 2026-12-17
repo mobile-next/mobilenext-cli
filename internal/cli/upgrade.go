@@ -45,7 +45,7 @@ before it replaces this version. A version from Homebrew is upgraded with
 
 JSON: {"version","latest","upgradeAvailable","upgraded"}. "version" is the installed one.`,
 		Example: `  mobilenext upgrade
-  mobilenext upgrade --check --jq .upgradeAvailable`,
+  mobilenext upgrade --check --json`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error { return runUpgrade(cmd.Context(), env, check) },
 	}

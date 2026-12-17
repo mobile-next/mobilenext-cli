@@ -70,7 +70,7 @@ func newSessionGetCmd(env *runtimeEnv) *cobra.Command {
 	return &cobra.Command{
 		Use:     "get <session-id>",
 		Short:   "Show one session with its devices and sandboxes",
-		Example: `  mobilenext session get 0b0c3c0e-8f0e-4c55-9d1c-8f2f7c1d2a3b --jq '.devices[].info.serial'`,
+		Example: `  mobilenext session get 0b0c3c0e-8f0e-4c55-9d1c-8f2f7c1d2a3b --json`,
 		Args:    idArg("session-id"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := env.client()

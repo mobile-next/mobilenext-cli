@@ -215,13 +215,10 @@ func TestTheOnlyRunningDeviceIsTheDefault(t *testing.T) {
 		}
 	}
 
-	// The environment names one without a lookup.
-	fake, user := deviceAPI(t, answers{"device.io.button": {`{"status":"ok"}`}})
-	user.env[deviceEnv] = "from-env"
-	user.run("device", "io", "button", "home").expectExit(t, exitOK)
-	if calls := fake.rpcCalls(t); len(calls) != 1 || calls[0].Params["deviceId"] != "from-env" {
-		t.Fatalf("calls = %+v", calls)
-	}
+	// The environment does not choose one: with several, only --device does.
+	_, user := deviceAPI(t, answers{"devices.list": {devicesJSON(deviceJSON(serial, "online"), deviceJSON("other", "online"))}})
+	user.env["MOBILENEXT_DEVICE"] = serial
+	user.run("device", "io", "button", "home").expectExit(t, exitUsage)
 }
 
 func TestADeviceErrorKeepsItsCause(t *testing.T) {
@@ -282,7 +279,7 @@ func TestLogsReadTheWholeBacklogThenStop(t *testing.T) {
 		`{"cursor":20,"entries":[{"message":"one"}],"more":true,"collecting":true}`,
 		`{"cursor":30,"entries":[{"message":"two"}],"more":false,"collecting":true}`,
 	}})
-	got := user.run("device", "logs", "--device", serial, "--since", "5m", "--level", "error", "--filter", "tag!=noise", "--jq", ".message")
+	got := picked(t, user.run("device", "logs", "--device", serial, "--since", "5m", "--level", "error", "--filter", "tag!=noise"), ".message")
 	got.expectExit(t, exitOK)
 	if got.stdout != "one\ntwo\n" {
 		t.Fatalf("stdout = %q", got.stdout)
@@ -350,8 +347,8 @@ func TestAllocateWaitsInLineAndThenForTheDevice(t *testing.T) {
 		// The device is missing from one check while it moves between the server's tables.
 		answers{"devices.list": {devicesJSON(deviceJSON(allocationID, "allocating")), noDevices, devicesJSON(deviceJSON(serial, "online"))}},
 		queuedAnswer, startingAnswer)
-	got := user.run("device", "allocate", "--platform", "ios", "--version", ">=18", "--version", "<26", "--name", "iPhone*",
-		"--jq", ".id, .sessionId, .allocationId")
+	got := picked(t, user.run("device", "allocate", "--platform", "ios", "--version", ">=18", "--version", "<26", "--name", "iPhone*"),
+		".id, .sessionId, .allocationId")
 	got.expectExit(t, exitOK)
 	if want := serial + "\n" + sessionID + "\n" + allocationID + "\n"; got.stdout != want {
 		t.Fatalf("stdout = %q, want %q", got.stdout, want)
@@ -380,7 +377,7 @@ func TestAllocateWaitsInLineAndThenForTheDevice(t *testing.T) {
 func TestAllocateReturnsADeviceThatIsAlreadyRunning(t *testing.T) {
 	ready := `{"allocationId":"` + allocationID + `","device":` + deviceJSON(serial, "online") + `}`
 	fake, user := allocateAPI(t, nil, ready)
-	got := user.run("device", "allocate", "--platform", "ios", "--session", sessionID, "--jq", ".id")
+	got := picked(t, user.run("device", "allocate", "--platform", "ios", "--session", sessionID), ".id")
 	if got.stdout != serial+"\n" {
 		t.Fatalf("stdout = %q, stderr = %q", got.stdout, got.stderr)
 	}
@@ -391,7 +388,7 @@ func TestAllocateReturnsADeviceThatIsAlreadyRunning(t *testing.T) {
 
 func TestAllocateWithoutWaitingNeitherQueuesNorPolls(t *testing.T) {
 	fake, user := allocateAPI(t, nil, startingAnswer)
-	got := user.run("device", "allocate", "--platform", "android", "--no-wait", "--jq", ".id, .state")
+	got := picked(t, user.run("device", "allocate", "--platform", "android", "--no-wait"), ".id, .state")
 	if got.stdout != allocationID+"\nallocating\n" {
 		t.Fatalf("stdout = %q, stderr = %q", got.stdout, got.stderr)
 	}
@@ -463,7 +460,7 @@ func TestInstallUploadsAPathAndInstallsItOnTheSessionsDevice(t *testing.T) {
 		install: respond(http.StatusOK,
 			`{"file":"`+fileID+`","status":"installed","bundleId":"com.acme.shop","launched":true}`),
 	})
-	got := loggedIn(fake).run("device", "install", writeApp(t, "shop.apk"), "--launch", "--jq", ".bundleId")
+	got := picked(t, loggedIn(fake).run("device", "install", writeApp(t, "shop.apk"), "--launch"), ".bundleId")
 	if got.stdout != "com.acme.shop\n" {
 		t.Fatalf("stdout = %q, stderr = %q", got.stdout, got.stderr)
 	}

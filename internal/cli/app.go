@@ -31,7 +31,7 @@ func newAppListCmd(env *runtimeEnv) *cobra.Command {
 
 JSON: {"object":"list","data":[{"id","platform","bundleId","name","fileCount","latestFile",...}],"nextCursor"}`,
 		Example: `  mobilenext app list --platform ios
-  mobilenext app list --search shop --jq '.data[].latestFile.id'`,
+  mobilenext app list --search shop --json`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := checkPlatform(filter.Platform); err != nil {

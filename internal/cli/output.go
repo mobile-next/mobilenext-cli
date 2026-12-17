@@ -1,27 +1,19 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"text/tabwriter"
 	"time"
 	"unicode"
-
-	"github.com/itchyny/gojq"
 )
 
 const (
 	columnGap = 3
 	byteUnit  = 1024
 )
-
-// errFilter is a mistake in --jq that only shows on real data. Output comes last, so whatever
-// the command does is done.
-var errFilter = errors.New("the command worked, but --jq failed on its output")
 
 // wantsJSON reports whether output is for a program rather than a person.
 func (e *runtimeEnv) wantsJSON() bool {
@@ -30,7 +22,7 @@ func (e *runtimeEnv) wantsJSON() bool {
 
 // askedForJSON is for the few commands whose text is meant for programs too.
 func (e *runtimeEnv) askedForJSON() bool {
-	return e.json || e.jq != ""
+	return e.json
 }
 
 // printText writes text as it is.
@@ -56,9 +48,6 @@ func (e *runtimeEnv) progress(message string) {
 
 // print writes value as JSON, or as the rows of a table in a terminal.
 func (e *runtimeEnv) print(value any, rows [][]string) error {
-	if e.jq != "" {
-		return e.printFiltered(value)
-	}
 	if e.wantsJSON() {
 		return writeJSON(e.Out, value, e.OutTerminal)
 	}
@@ -75,56 +64,6 @@ func writeJSON(out io.Writer, value any, indent bool) error {
 		return fmt.Errorf("write output: %w", err)
 	}
 	return nil
-}
-
-// prepareJQ runs before any command, so a mistake in the expression cannot surface after a
-// delete. Parsing alone would let an unknown function through.
-func (e *runtimeEnv) prepareJQ(ctx context.Context) error {
-	if e.jq == "" {
-		return nil
-	}
-	query, err := gojq.Parse(e.jq)
-	if err != nil {
-		return usagef("invalid --jq expression: %w", err)
-	}
-	code, err := gojq.Compile(query)
-	if err != nil {
-		return usagef("invalid --jq expression: %w", err)
-	}
-	e.filter = func(value any) gojq.Iter { return code.RunWithContext(ctx, value) }
-	return nil
-}
-
-// printFiltered prints each result of the jq expression on its own line, strings unquoted.
-func (e *runtimeEnv) printFiltered(value any) error {
-	// gojq works on plain JSON values, not structs.
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("encode output: %w", err)
-	}
-	var plain any
-	if err := json.Unmarshal(encoded, &plain); err != nil {
-		return fmt.Errorf("encode output: %w", err)
-	}
-
-	for results := e.filter(plain); ; {
-		result, ok := results.Next()
-		if !ok {
-			return nil
-		}
-		if err, failed := result.(error); failed {
-			return fmt.Errorf("%w: %w", errFilter, err)
-		}
-		if text, isText := result.(string); isText {
-			if _, err := fmt.Fprintln(e.Out, text); err != nil {
-				return fmt.Errorf("write output: %w", err)
-			}
-			continue
-		}
-		if err := writeJSON(e.Out, result, false); err != nil {
-			return err
-		}
-	}
 }
 
 func writeTable(out io.Writer, rows [][]string) error {

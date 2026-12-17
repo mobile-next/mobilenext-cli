@@ -34,7 +34,7 @@ func newArtifactListCmd(env *runtimeEnv) *cobra.Command {
 
 JSON: {"object":"list","data":[{"id","session","device","kind","name","size","expiresAt",...}],"nextCursor"}`,
 		Example: `  mobilenext artifact list <session-id> --kind video
-  mobilenext artifact list "$(mobilenext device get --jq .sessionId)"`,
+  mobilenext artifact list <session-id> --json`,
 		Args: idArg(sessionIDArg),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if filter.Allocation != "" && !isUUID(filter.Allocation) {

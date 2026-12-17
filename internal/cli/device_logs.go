@@ -46,7 +46,7 @@ is the name of the app's executable, not its bundle id.
 JSON: one entry per line: {"timestamp","level","process","pid","tag","message",...}`,
 		Example: `  mobilenext device logs --since 5m --level error
   mobilenext device logs --follow --filter process=com.acme.shop
-  mobilenext device logs --filter message=timeout --jq .message`,
+  mobilenext device logs --filter message=timeout --json`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := flags.check(); err != nil {
@@ -138,10 +138,7 @@ func nextLogQuery(query api.LogQuery, page *api.LogPage) api.LogQuery {
 func (e *runtimeEnv) printLogEntry(raw json.RawMessage) error {
 	if e.wantsJSON() {
 		// One entry per line, also in a terminal: a log is read line by line.
-		if e.jq == "" {
-			return writeJSON(e.Out, raw, false)
-		}
-		return e.printFiltered(raw)
+		return writeJSON(e.Out, raw, false)
 	}
 
 	entry := api.LogEntry{}

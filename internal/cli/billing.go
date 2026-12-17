@@ -26,7 +26,7 @@ func newBillingBalanceCmd(env *runtimeEnv) *cobra.Command {
 time past what the plan includes.
 
 JSON: {"accountType","overageCapUsd","subscription","resources":[{"resource","secondsRemaining",...}],"pro",...}`,
-		Example: `  mobilenext billing balance --jq '.resources[] | select(.resource == "mobile") | .secondsRemaining'`,
+		Example: `  mobilenext billing balance --json`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := env.client()
@@ -89,7 +89,7 @@ func newBillingUsageCmd(env *runtimeEnv) *cobra.Command {
 
 JSON: {"object":"list","data":[{"type","seconds","balanceAfter","allocationId","createdAt",...}],"nextCursor"}`,
 		Example: `  mobilenext billing usage --limit 10
-  mobilenext billing usage --all --jq '[.data[] | select(.type == "device-usage") | .seconds] | add'`,
+  mobilenext billing usage --all --json`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := env.client()
