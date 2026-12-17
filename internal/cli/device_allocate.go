@@ -279,8 +279,20 @@ func (a *allocation) started(answer *api.Allocation) (*api.Device, error) {
 			Platform: a.request.Filters[0].Value, State: api.DeviceStateAllocating,
 		}, nil
 	}
-	a.env.progress("Starting a device. This can take a few minutes...")
+	a.env.progress("Starting a device. " + startingTime(a.request.Filters[0].Value) + "...")
 	return nil, nil //nolint:nilnil // Documented on leaveLine.
+}
+
+// startingTime is how long a device of platform usually takes to start.
+func startingTime(platform string) string {
+	switch platform {
+	case "android":
+		return "This usually takes 30 seconds"
+	case "ios":
+		return "This usually takes 100 seconds"
+	default:
+		return "This can take a few minutes"
+	}
 }
 
 func (a *allocation) waitUntilReady(ctx context.Context) (*api.Device, error) {

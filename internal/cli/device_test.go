@@ -140,6 +140,78 @@ func TestEveryIOCommandSendsWhatTheDeviceExpects(t *testing.T) {
 	}
 }
 
+func TestSnapshotFlagPrintsTheScreenAfterTheAction(t *testing.T) {
+	// One answer serves both the lookup of a ref, which reads elements, and the text snapshot.
+	screen := `{"elements":[{"ref":"@e1","rect":{"x":0,"y":0,"width":100,"height":200}}],"text":"@e1 [Button] \"Add\"\n"}`
+	for line, want := range map[string]string{
+		"tap @e1":           "device.io.tap Tapped 50,100.",
+		"doubletap 1,2":     "device.io.doubletap Tapped 1,2.",
+		"longpress 1,2":     "device.io.longpress Pressed 1,2.",
+		"swipe 1,2,3,4":     "device.io.swipe Swiped 1,2 to 3,4.",
+		"drag @e1,3,4":      "device.io.drag Dragged 50,100 to 3,4.",
+		"pinch out":         "device.io.pinch Pinched out.",
+		"pinch in --at @e1": "device.io.pinch Pinched in.",
+		"button back":       "device.io.button Pressed BACK.",
+		"keys cmd+a":        "device.io.keys Pressed cmd+a.",
+		"text hello":        "device.io.text Entered the text.",
+		"fill hello":        "device.io.fill Entered the text.",
+	} {
+		method, message, _ := strings.Cut(want, " ")
+		fake, user := deviceAPI(t, answers{"device.dump.ui": {screen}, method: {`{"status":"ok"}`}})
+		args := append([]string{"device", "io", "--device", serial}, strings.Fields(line)...)
+		got := user.run(append(args, "--snapshot")...)
+		got.expectExit(t, exitOK)
+
+		if wantOut := message + "\n\n@e1 [Button] \"Add\"\n"; got.stdout != wantOut {
+			t.Errorf("%s: stdout = %q, want %q", line, got.stdout, wantOut)
+		}
+		calls := fake.rpcCalls(t)
+		if len(calls) < 2 || calls[len(calls)-2].Method != method || calls[len(calls)-1].Method != "device.dump.ui" ||
+			calls[len(calls)-1].Params["format"] != "text" {
+			t.Errorf("%s: sent %v, want %s and then a text snapshot", line, calls, method)
+		}
+	}
+}
+
+func TestSnapshotFlagIsJSONWhenAsked(t *testing.T) {
+	_, user := deviceAPI(t, answers{
+		"device.io.tap": {`{"status":"ok"}`}, "device.dump.ui": {`{"elements":[{"ref":"@e1","anything":"kept"}]}`},
+	})
+	got := user.run("device", "io", "tap", "1,2", "--snapshot", "--json", "--device", serial)
+	got.expectExit(t, exitOK)
+	if got.stdout != `{"status":"ok","snapshot":{"elements":[{"ref":"@e1","anything":"kept"}]}}`+"\n" {
+		t.Fatalf("stdout = %q", got.stdout)
+	}
+}
+
+func TestWithoutTheSnapshotFlagNoSnapshotIsTaken(t *testing.T) {
+	fake, user := deviceAPI(t, answers{"device.io.tap": {`{"status":"ok"}`}})
+	user.run("device", "io", "tap", "1,2", "--device", serial).expectExit(t, exitOK)
+	if calls := fake.rpcCalls(t); len(calls) != 1 {
+		t.Fatalf("sent %v", calls)
+	}
+}
+
+func TestAFailedSnapshotSaysTheActionWasDone(t *testing.T) {
+	fake, user := deviceAPI(t, answers{"device.io.tap": {`{"status":"ok"}`}, "device.dump.ui": {"error:-32603"}})
+	got := user.run("device", "io", "tap", "1,2", "--snapshot", "--device", serial)
+	if got.exit == exitOK {
+		t.Fatalf("exit = 0, stdout: %s", got.stdout)
+	}
+	expectContains(t, got.stderr, `"hint":"Tapped 1,2 before the snapshot failed, so do not repeat it`)
+	if calls := fake.rpcCalls(t); calls[0].Method != "device.io.tap" {
+		t.Fatalf("sent %v", calls)
+	}
+}
+
+func TestSnapshotFlagIsOnlyOnActionsThatChangeTheScreen(t *testing.T) {
+	_, user := deviceAPI(t, nil)
+	for _, line := range []string{"clipboard set hi", "clipboard get", "keyboard status", "keyboard hide"} {
+		args := append([]string{"device", "io", "--device", serial}, strings.Fields(line)...)
+		user.run(append(args, "--snapshot")...).expectExit(t, exitUsage)
+	}
+}
+
 func TestFillWithAnEmptyTextClearsTheField(t *testing.T) {
 	fake, user := deviceAPI(t, answers{"device.io.fill": {`{"status":"ok"}`}})
 	user.run("device", "io", "fill", "", "--device", serial).expectExit(t, exitOK)
@@ -371,6 +443,19 @@ func TestAllocateWaitsInLineAndThenForTheDevice(t *testing.T) {
 	}
 	if strings.Join(normalized, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("sent:\n%s\nwant:\n%s", strings.Join(normalized, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestAllocateSaysHowLongThePlatformTakesToStart(t *testing.T) {
+	for platform, want := range map[string]string{
+		"android": "Starting a device. This usually takes 30 seconds...",
+		"ios":     "Starting a device. This usually takes 100 seconds...",
+	} {
+		_, user := allocateAPI(t, answers{"devices.list": {devicesJSON(deviceJSON(serial, "online"))}}, startingAnswer)
+		user.interactive = true
+		got := user.run("device", "allocate", "--platform", platform)
+		got.expectExit(t, exitOK)
+		expectContains(t, got.stderr, want)
 	}
 }
 
