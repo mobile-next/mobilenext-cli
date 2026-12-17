@@ -31,6 +31,15 @@ func TestADeviceWithoutCrashesListsNone(t *testing.T) {
 	}
 }
 
+func TestAnAnswerWithoutAResultIsNoEmptyList(t *testing.T) {
+	// null is an empty list, but a reply with no result at all is broken.
+	fake := newFakeAPI(t, map[string]http.HandlerFunc{"POST /rpc": respond(http.StatusOK, `{"jsonrpc":"2.0","id":1}`)})
+	got := loggedIn(fake).run("device", "crashes", "list", "--device", serial)
+	if got.exit == exitOK {
+		t.Fatalf("exit = 0, stdout = %q", got.stdout)
+	}
+}
+
 func TestCrashesGetPrintsTheReportAsTextUnlessJSONIsAsked(t *testing.T) {
 	report := `{"id":"data_app_crash@1793890484176","content":"FATAL EXCEPTION: main\n\tat Cart.apply(Cart.kt:42)"}`
 	fake, user := deviceAPI(t, answers{"device.crashes.get": {report}})
@@ -70,7 +79,7 @@ func TestAnUnknownCrashIDPointsToTheList(t *testing.T) {
 		got := deviceFails(t, message).run("device", "crashes", "get", "nope", "--device", serial)
 		got.expectExit(t, exitNotFound)
 		expectContains(t, got.stderr, `"code":"crash_not_found"`)
-		expectContains(t, got.stderr, "`mobilenext device crashes list`")
+		expectContains(t, got.stderr, "`mobilenext device crashes list --device "+serial+"`")
 	}
 }
 

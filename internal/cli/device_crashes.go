@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+
 	"github.com/spf13/cobra"
 
 	"github.com/mobile-next/mobilenext-cli/internal/api"
@@ -63,6 +65,10 @@ JSON: {"id","content"}`,
 				return err
 			}
 			report, err := control.GetCrash(cmd.Context(), args[0])
+			if errors.Is(err, api.ErrCrashNotFound) {
+				// The list has to be of the same device, which may not be the only one.
+				return withHint(err, "run `mobilenext device crashes list --device "+control.DeviceID()+"` to see the ids")
+			}
 			if err != nil {
 				return err
 			}

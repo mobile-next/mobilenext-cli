@@ -16,9 +16,9 @@ const rpcPath = "/rpc"
 // errBadAnswer means something other than the API answered, such as a proxy.
 var errBadAnswer = errors.New("the server sent an answer that makes no sense")
 
-// errNoResult is an answer whose result is missing or null. Most methods have to send one, but
-// a device answers null for an empty list.
-var errNoResult = fmt.Errorf("%w: no result", errBadAnswer)
+// errNoResult is an answer whose result is null. Most methods have to send one, but a device
+// answers null for an empty list. A result that is missing altogether is a broken answer.
+var errNoResult = fmt.Errorf("%w: a null result", errBadAnswer)
 
 type rpcRequest struct {
 	JSONRPC string `json:"jsonrpc"`
@@ -56,7 +56,10 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 	if out == nil {
 		return nil
 	}
-	if len(response.Result) == 0 || string(response.Result) == "null" {
+	if len(response.Result) == 0 {
+		return fmt.Errorf("%w: %s without a result", errBadAnswer, method)
+	}
+	if string(response.Result) == "null" {
 		return fmt.Errorf("%w from %s", errNoResult, method)
 	}
 	if err := json.Unmarshal(response.Result, out); err != nil {
