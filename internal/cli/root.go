@@ -89,6 +89,8 @@ type runtimeEnv struct {
 	json    bool
 	device  string
 	sandbox string
+	// snapshot is --snapshot of an io action: print the screen after it.
+	snapshot bool
 	// rawOut and rawErr pass on the output of a command in a sandbox, colors and all.
 	rawOut io.Writer
 	rawErr io.Writer

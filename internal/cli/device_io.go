@@ -26,13 +26,32 @@ const (
 
 var errStaleRef = errors.New("no such ref on the screen")
 
-// done is the output of a command that has nothing to report.
+// done is the output of an action: its status, and with --snapshot the screen after it.
 type done struct {
-	Status string `json:"status"`
+	Status   string        `json:"status"`
+	Snapshot *api.Snapshot `json:"snapshot,omitempty"`
 }
 
-func (e *runtimeEnv) printDone(message string) error {
-	return e.print(done{Status: "ok"}, [][]string{{message}})
+// printDone reports an action on control. With --snapshot it also prints the screen after it.
+func (e *runtimeEnv) printDone(ctx context.Context, control *api.Control, message string) error {
+	if !e.snapshot {
+		return e.print(done{Status: "ok"}, [][]string{{message}})
+	}
+	snapshot, text, err := e.readScreen(ctx, control, false)
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		// The action was done, so the command succeeds without the screen: a failure could be
+		// retried, and the action done twice.
+		e.notify(fmt.Sprintf("Warning: the snapshot failed (%v). Run `mobilenext device snapshot --device %s` to see the screen.",
+			err, control.DeviceID()))
+		return e.print(done{Status: "ok"}, [][]string{{message}})
+	}
+	if snapshot != nil {
+		return e.print(done{Status: "ok", Snapshot: snapshot}, nil)
+	}
+	return e.printText(message + "\n\n" + text)
 }
 
 func newDeviceIOCmd(env *runtimeEnv) *cobra.Command {
@@ -44,12 +63,19 @@ func newDeviceIOCmd(env *runtimeEnv) *cobra.Command {
 A place on the screen is x,y, or a ref such as @e5 from ` + "`mobilenext device snapshot`" + `. A ref is
 looked up on the screen as it is now, so take a new snapshot after the screen changes.
 
-JSON: {"status":"ok"}, except where a command says otherwise`,
+--snapshot prints the screen once the action is done, as ` + "`mobilenext device snapshot`" + ` does: text
+even when piped, unless you pass --json. It saves a second command after every action. There is
+no need to wait first: a snapshot waits for the screen to settle. If the snapshot fails, the
+action still succeeds, without the screen, and a warning says so.
+
+JSON: {"status":"ok"}, except where a command says otherwise. With --snapshot:
+{"status":"ok","snapshot":{"elements":[...]}}`,
 		Example: `  mobilenext device io tap @e5
+  mobilenext device io tap @e5 --snapshot
   mobilenext device io fill "dev@example.com"
   mobilenext device io swipe 500,1500,500,500`,
 	}
-	addCommands(cmd,
+	actions := [...]*cobra.Command{
 		newTapCmd(env, "tap", "Tap once", (*api.Control).Tap),
 		newTapCmd(env, "doubletap", "Tap twice quickly", (*api.Control).DoubleTap),
 		newLongPressCmd(env), newSwipeCmd(env), newDragCmd(env), newPinchCmd(env),
@@ -57,8 +83,13 @@ JSON: {"status":"ok"}, except where a command says otherwise`,
 		newTextCmd(env, "text", "Type text into the focused field", `  mobilenext device io text "hello"`, (*api.Control).TypeText),
 		newTextCmd(env, "fill", `Replace the focused field's text in one step; "" clears it`,
 			`  mobilenext device io fill "dev@example.com"`, (*api.Control).FillText),
-		newKeyboardCmd(env), newClipboardCmd(env),
-	)
+	}
+	// Only the actions that can change the screen take --snapshot; one command runs, so they share it.
+	for _, action := range actions {
+		action.Flags().BoolVar(&env.snapshot, "snapshot", false, "then print the screen, as mobilenext device snapshot does")
+	}
+	addCommands(cmd, actions[:]...)
+	addCommands(cmd, newKeyboardCmd(env), newClipboardCmd(env))
 	deviceFlag(env, cmd)
 	return cmd
 }
@@ -140,23 +171,21 @@ func findRef(elements []api.Element, ref string) *api.Element {
 	return nil
 }
 
-// touch runs a gesture on the places named by text.
+// touch runs a gesture on the places named by text, and reports it as act does.
 func (e *runtimeEnv) touch(
-	ctx context.Context, text string, want int, gesture func(*api.Control, []api.Point) error,
-) ([]api.Point, error) {
+	ctx context.Context, text string, want int, gesture func(*api.Control, []api.Point) (string, error),
+) error {
 	targets, err := parseTargets(text, want)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	control, err := e.control(ctx)
-	if err != nil {
-		return nil, err
-	}
-	points, err := resolve(ctx, control, targets)
-	if err != nil {
-		return nil, err
-	}
-	return points, gesture(control, points)
+	return e.act(ctx, func(control *api.Control) (string, error) {
+		points, err := resolve(ctx, control, targets)
+		if err != nil {
+			return "", err
+		}
+		return gesture(control, points)
+	})
 }
 
 func pointLabel(point api.Point) string {
@@ -169,16 +198,12 @@ func newTapCmd(
 	return &cobra.Command{
 		Use:     name + " <x,y | @ref>",
 		Short:   short,
-		Example: "  mobilenext device io " + name + " @e5\n  mobilenext device io " + name + " 100,200",
+		Example: "  mobilenext device io " + name + " @e5\n  mobilenext device io " + name + " 100,200 --snapshot",
 		Args:    exactArgs("x,y | @ref"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			points, err := env.touch(cmd.Context(), args[0], 1, func(control *api.Control, at []api.Point) error {
-				return tap(control, cmd.Context(), at[0])
+			return env.touch(cmd.Context(), args[0], 1, func(control *api.Control, at []api.Point) (string, error) {
+				return "Tapped " + pointLabel(at[0]) + ".", tap(control, cmd.Context(), at[0])
 			})
-			if err != nil {
-				return err
-			}
-			return env.printDone("Tapped " + pointLabel(points[0]) + ".")
 		},
 	}
 }
@@ -194,13 +219,9 @@ func newLongPressCmd(env *runtimeEnv) *cobra.Command {
 			if err := checkGesture(duration); err != nil {
 				return err
 			}
-			points, err := env.touch(cmd.Context(), args[0], 1, func(control *api.Control, at []api.Point) error {
-				return control.LongPress(cmd.Context(), at[0], duration.Milliseconds())
+			return env.touch(cmd.Context(), args[0], 1, func(control *api.Control, at []api.Point) (string, error) {
+				return "Pressed " + pointLabel(at[0]) + ".", control.LongPress(cmd.Context(), at[0], duration.Milliseconds())
 			})
-			if err != nil {
-				return err
-			}
-			return env.printDone("Pressed " + pointLabel(points[0]) + ".")
 		},
 	}
 	cmd.Flags().DurationVar(&duration, "duration", defaultLongPress, "how long to hold")
@@ -232,13 +253,10 @@ func newSwipeCmd(env *runtimeEnv) *cobra.Command {
 			if err := checkGesture(duration); err != nil {
 				return err
 			}
-			points, err := env.touch(cmd.Context(), args[0], startAndEnd, func(control *api.Control, at []api.Point) error {
-				return control.Swipe(cmd.Context(), at[0], at[1], duration.Milliseconds())
+			return env.touch(cmd.Context(), args[0], startAndEnd, func(control *api.Control, at []api.Point) (string, error) {
+				return "Swiped " + pointLabel(at[0]) + " to " + pointLabel(at[1]) + ".",
+					control.Swipe(cmd.Context(), at[0], at[1], duration.Milliseconds())
 			})
-			if err != nil {
-				return err
-			}
-			return env.printDone("Swiped " + pointLabel(points[0]) + " to " + pointLabel(points[1]) + ".")
 		},
 	}
 	cmd.Flags().DurationVar(&duration, "duration", 0, "how long it takes (default: the platform's)")
@@ -260,13 +278,10 @@ func newDragCmd(env *runtimeEnv) *cobra.Command {
 			if err := checkGesture(duration, hold); err != nil {
 				return err
 			}
-			points, err := env.touch(cmd.Context(), args[0], startAndEnd, func(control *api.Control, at []api.Point) error {
-				return control.Drag(cmd.Context(), at[0], at[1], hold.Milliseconds(), duration.Milliseconds())
+			return env.touch(cmd.Context(), args[0], startAndEnd, func(control *api.Control, at []api.Point) (string, error) {
+				return "Dragged " + pointLabel(at[0]) + " to " + pointLabel(at[1]) + ".",
+					control.Drag(cmd.Context(), at[0], at[1], hold.Milliseconds(), duration.Milliseconds())
 			})
-			if err != nil {
-				return err
-			}
-			return env.printDone("Dragged " + pointLabel(points[0]) + " to " + pointLabel(points[1]) + ".")
 		},
 	}
 	cmd.Flags().DurationVar(&duration, "duration", defaultDrag, "how long the finger travels")
@@ -291,19 +306,15 @@ func newPinchCmd(env *runtimeEnv) *cobra.Command {
 			if distance < 0 {
 				return usagef("--distance cannot be negative")
 			}
-			pinch := func(control *api.Control, center *api.Point) error {
-				return control.Pinch(cmd.Context(), center, args[0], distance, duration.Milliseconds())
+			pinch := func(control *api.Control, center *api.Point) (string, error) {
+				return "Pinched " + args[0] + ".", control.Pinch(cmd.Context(), center, args[0], distance, duration.Milliseconds())
 			}
 			if at != "" {
-				_, err := env.touch(cmd.Context(), at, 1, func(control *api.Control, center []api.Point) error {
+				return env.touch(cmd.Context(), at, 1, func(control *api.Control, center []api.Point) (string, error) {
 					return pinch(control, &center[0])
 				})
-				if err != nil {
-					return err
-				}
-				return env.printDone("Pinched " + args[0] + ".")
 			}
-			return env.act(cmd.Context(), "Pinched "+args[0]+".", func(control *api.Control) error {
+			return env.act(cmd.Context(), func(control *api.Control) (string, error) {
 				return pinch(control, nil)
 			})
 		},
@@ -314,16 +325,17 @@ func newPinchCmd(env *runtimeEnv) *cobra.Command {
 	return cmd
 }
 
-// act runs one action on the chosen device and prints message.
-func (e *runtimeEnv) act(ctx context.Context, message string, action func(*api.Control) error) error {
+// act runs one action on the chosen device, and reports it with the message the action returns.
+func (e *runtimeEnv) act(ctx context.Context, action func(*api.Control) (string, error)) error {
 	control, err := e.control(ctx)
 	if err != nil {
 		return err
 	}
-	if err := action(control); err != nil {
+	message, err := action(control)
+	if err != nil {
 		return err
 	}
-	return e.printDone(message)
+	return e.printDone(ctx, control, message)
 }
 
 func newButtonCmd(env *runtimeEnv) *cobra.Command {
@@ -338,8 +350,8 @@ Android: BACK, APP_SWITCH, BACKSPACE, DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT,
 		Args:    exactArgs("name"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			button := strings.ToUpper(args[0])
-			return env.act(cmd.Context(), "Pressed "+button+".", func(control *api.Control) error {
-				return control.PressButton(cmd.Context(), button)
+			return env.act(cmd.Context(), func(control *api.Control) (string, error) {
+				return "Pressed " + button + ".", control.PressButton(cmd.Context(), button)
 			})
 		},
 	}
@@ -360,8 +372,8 @@ Keys are the physical keys and ignore case: cmd+A is cmd+a. Use shift+a to hold 
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return env.act(cmd.Context(), "Pressed "+strings.Join(args, " ")+".", func(control *api.Control) error {
-				return control.PressKeys(cmd.Context(), args)
+			return env.act(cmd.Context(), func(control *api.Control) (string, error) {
+				return "Pressed " + strings.Join(args, " ") + ".", control.PressKeys(cmd.Context(), args)
 			})
 		},
 	}
@@ -377,8 +389,8 @@ func newTextCmd(
 		Example: example,
 		Args:    exactArgs("text"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return env.act(cmd.Context(), "Entered the text.", func(control *api.Control) error {
-				return enter(control, cmd.Context(), args[0])
+			return env.act(cmd.Context(), func(control *api.Control) (string, error) {
+				return "Entered the text.", enter(control, cmd.Context(), args[0])
 			})
 		},
 	}
@@ -449,8 +461,8 @@ func newClipboardCmd(env *runtimeEnv) *cobra.Command {
 			Short: "Replace the clipboard's text",
 			Args:  exactArgs("text"),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return env.act(cmd.Context(), "Set the clipboard.", func(control *api.Control) error {
-					return control.SetClipboard(cmd.Context(), args[0])
+				return env.act(cmd.Context(), func(control *api.Control) (string, error) {
+					return "Set the clipboard.", control.SetClipboard(cmd.Context(), args[0])
 				})
 			},
 		},
