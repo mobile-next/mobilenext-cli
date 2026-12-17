@@ -93,8 +93,8 @@ func newDeviceAppLaunchCmd(env *runtimeEnv) *cobra.Command {
 				}
 				opts.Env[key] = value
 			}
-			return env.act(cmd.Context(), "Launched "+args[0]+".", func(control *api.Control) error {
-				return control.LaunchApp(cmd.Context(), args[0], opts)
+			return env.act(cmd.Context(), func(control *api.Control) (string, error) {
+				return "Launched " + args[0] + ".", control.LaunchApp(cmd.Context(), args[0], opts)
 			})
 		},
 	}
@@ -112,8 +112,8 @@ func newDeviceAppTerminateCmd(env *runtimeEnv) *cobra.Command {
 		Example: `  mobilenext device app terminate com.acme.shop`,
 		Args:    exactArgs(bundleIDArg),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return env.act(cmd.Context(), "Stopped "+args[0]+".", func(control *api.Control) error {
-				return control.TerminateApp(cmd.Context(), args[0])
+			return env.act(cmd.Context(), func(control *api.Control) (string, error) {
+				return "Stopped " + args[0] + ".", control.TerminateApp(cmd.Context(), args[0])
 			})
 		},
 	}
@@ -126,8 +126,8 @@ func newDeviceAppUninstallCmd(env *runtimeEnv) *cobra.Command {
 		Example: `  mobilenext device app uninstall com.acme.shop`,
 		Args:    exactArgs(bundleIDArg),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return env.act(cmd.Context(), "Uninstalled "+args[0]+".", func(control *api.Control) error {
-				return control.UninstallApp(cmd.Context(), args[0])
+			return env.act(cmd.Context(), func(control *api.Control) (string, error) {
+				return "Uninstalled " + args[0] + ".", control.UninstallApp(cmd.Context(), args[0])
 			})
 		},
 	}

@@ -149,12 +149,14 @@ func runAllocate(ctx context.Context, env *runtimeEnv, flags *allocateFlags) err
 	if err != nil {
 		return err
 	}
-	request, err := flags.request(ctx, env, client)
+	request, platform, err := flags.request(ctx, env, client)
 	if err != nil {
 		return err
 	}
 
-	attempt := &allocation{env: env, client: client, request: request, sessionID: flags.session, noWait: flags.noWait}
+	attempt := &allocation{
+		env: env, client: client, request: request, platform: platform, sessionID: flags.session, noWait: flags.noWait,
+	}
 	if attempt.sessionID == "" {
 		session, err := client.CreateSession(ctx)
 		if err != nil {
@@ -170,24 +172,27 @@ func runAllocate(ctx context.Context, env *runtimeEnv, flags *allocateFlags) err
 	return env.print(device, deviceRows(device))
 }
 
-// request builds what to ask for. Everything that can be refused is, before an upload.
-func (f *allocateFlags) request(ctx context.Context, env *runtimeEnv, client *api.Client) (api.AllocateRequest, error) {
+// request builds what to ask for, and returns it with the platform: --platform, or the app's.
+// Everything that can be refused is, before an upload.
+func (f *allocateFlags) request(
+	ctx context.Context, env *runtimeEnv, client *api.Client,
+) (api.AllocateRequest, string, error) {
 	constraints, err := f.constraints()
 	if err != nil {
-		return api.AllocateRequest{}, err
+		return api.AllocateRequest{}, "", err
 	}
 	request := api.AllocateRequest{LaunchAfterInstall: f.launch}
 	platform := f.platform
 	if f.app != "" {
 		file, err := env.storedFile(ctx, client, f.app, platform)
 		if err != nil {
-			return api.AllocateRequest{}, err
+			return api.AllocateRequest{}, "", err
 		}
 		platform = deref(file.Platform)
 		request.InstallApps = []string{"file:" + file.ID}
 	}
 	request.Filters = append([]api.DeviceFilter{{Attribute: "platform", Operator: "EQUALS", Value: platform}}, constraints...)
-	return request, nil
+	return request, platform, nil
 }
 
 // allocation is one attempt to get a device, and what it has to undo if it is given up.
@@ -195,6 +200,7 @@ type allocation struct {
 	env       *runtimeEnv
 	client    *api.Client
 	request   api.AllocateRequest
+	platform  string
 	sessionID string
 	// newSession means nothing but this attempt can have put a device in the session yet.
 	newSession bool
@@ -276,22 +282,23 @@ func (a *allocation) started(answer *api.Allocation) (*api.Device, error) {
 	if a.noWait {
 		return &api.Device{
 			ID: answer.ID, AllocationID: answer.ID, SessionID: a.sessionID,
-			Platform: a.request.Filters[0].Value, State: api.DeviceStateAllocating,
+			Platform: a.platform, State: api.DeviceStateAllocating,
 		}, nil
 	}
-	a.env.progress("Starting a device. " + startingTime(a.request.Filters[0].Value) + "...")
+	a.env.progress(startingMessage(a.platform))
 	return nil, nil //nolint:nilnil // Documented on leaveLine.
 }
 
-// startingTime is how long a device of platform usually takes to start.
-func startingTime(platform string) string {
+// startingMessage says how long a device of platform usually takes to start. With --app the
+// platform is the one the server stored for the file, which may be one this CLI does not know.
+func startingMessage(platform string) string {
 	switch platform {
-	case "android":
-		return "This usually takes 30 seconds"
-	case "ios":
-		return "This usually takes 100 seconds"
+	case platformAndroid:
+		return "Starting a device. This usually takes 30 seconds..."
+	case platformIOS:
+		return "Starting a device. This usually takes 100 seconds..."
 	default:
-		return "This can take a few minutes"
+		return "Starting a device. This can take a few minutes..."
 	}
 }
 

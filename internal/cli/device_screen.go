@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/url"
@@ -179,23 +180,30 @@ JSON: {"elements":[{"ref","type","label","text","rect":{"x","y","width","height"
 			if err != nil {
 				return err
 			}
-			if env.askedForJSON() {
-				snapshot, err := control.Snapshot(cmd.Context(), full)
-				if err != nil {
-					return err
-				}
-				return env.print(snapshot, nil)
-			}
-			text, err := control.SnapshotText(cmd.Context(), full)
+			snapshot, text, err := env.readScreen(cmd.Context(), control, full)
 			if err != nil {
 				return err
 			}
-			return env.printText(strings.TrimRight(text, "\n"))
+			if snapshot != nil {
+				return env.print(snapshot, nil)
+			}
+			return env.printText(text)
 		},
 	}
 	deviceFlag(env, cmd)
 	cmd.Flags().BoolVar(&full, "full", false, "include the keyboard and the status bar; io does not know the refs this gives")
 	return cmd
+}
+
+// readScreen reads the screen as `device snapshot` prints it: every field when --json asks for
+// them, and otherwise the text, which is meant for programs too. Exactly one of the two is set.
+func (e *runtimeEnv) readScreen(ctx context.Context, control *api.Control, full bool) (*api.Snapshot, string, error) {
+	if e.askedForJSON() {
+		snapshot, err := control.Snapshot(ctx, full)
+		return snapshot, "", err
+	}
+	text, err := control.SnapshotText(ctx, full)
+	return nil, strings.TrimRight(text, "\n"), err
 }
 
 func newDeviceURLCmd(env *runtimeEnv) *cobra.Command {
@@ -210,8 +218,8 @@ func newDeviceURLCmd(env *runtimeEnv) *cobra.Command {
 			if link, err := url.Parse(args[0]); err != nil || link.Scheme == "" {
 				return usagef("%q is not a URL; it needs a scheme, such as https://", args[0])
 			}
-			return env.act(cmd.Context(), "Opened "+args[0]+".", func(control *api.Control) error {
-				return control.OpenURL(cmd.Context(), args[0])
+			return env.act(cmd.Context(), func(control *api.Control) (string, error) {
+				return "Opened " + args[0] + ".", control.OpenURL(cmd.Context(), args[0])
 			})
 		},
 	}
@@ -248,8 +256,8 @@ func newDeviceOrientationCmd(env *runtimeEnv) *cobra.Command {
 				if args[0] != "portrait" && args[0] != "landscape" {
 					return usagef("orientation is portrait or landscape, not %q", args[0])
 				}
-				return env.act(cmd.Context(), "Set the orientation to "+args[0]+".", func(control *api.Control) error {
-					return control.SetOrientation(cmd.Context(), args[0])
+				return env.act(cmd.Context(), func(control *api.Control) (string, error) {
+					return "Set the orientation to " + args[0] + ".", control.SetOrientation(cmd.Context(), args[0])
 				})
 			},
 		},

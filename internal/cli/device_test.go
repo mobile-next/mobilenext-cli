@@ -198,7 +198,7 @@ func TestAFailedSnapshotSaysTheActionWasDone(t *testing.T) {
 	if got.exit == exitOK {
 		t.Fatalf("exit = 0, stdout: %s", got.stdout)
 	}
-	expectContains(t, got.stderr, `"hint":"Tapped 1,2 before the snapshot failed, so do not repeat it`)
+	expectContains(t, got.stderr, `"hint":"`+hintActionDone+`"`)
 	if calls := fake.rpcCalls(t); calls[0].Method != "device.io.tap" {
 		t.Fatalf("sent %v", calls)
 	}
