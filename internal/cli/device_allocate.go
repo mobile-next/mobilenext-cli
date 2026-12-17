@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -62,7 +63,8 @@ It also picks the platform. The upload comes first, and does not count towards -
 --version takes a comparison and can be repeated; all must match. --name is a name from
 ` + "`mobilenext device models`" + `, and takes a * at the end or at both ends.
 
-JSON: {"id","name","platform","version","state","allocationId","sessionId",...}`,
+JSON: {"id","name","platform","version","state","allocationId","sessionId","webUrl",...}. "webUrl" is the
+session's page in the web console, where you can watch the device.`,
 		Example: `  mobilenext device allocate --platform android
   mobilenext device allocate --platform ios --version ">=18" --version "<26" --name "Apple iPhone 16*"
   mobilenext device allocate --platform android --name "*Pixel 9*"
@@ -149,6 +151,11 @@ func runAllocate(ctx context.Context, env *runtimeEnv, flags *allocateFlags) err
 	if err != nil {
 		return err
 	}
+	// Read before a device is held, so nothing can fail once it is.
+	base, err := env.baseURL()
+	if err != nil {
+		return err
+	}
 	request, platform, err := flags.request(ctx, env, client)
 	if err != nil {
 		return err
@@ -169,7 +176,30 @@ func runAllocate(ctx context.Context, env *runtimeEnv, flags *allocateFlags) err
 	if err != nil {
 		return err
 	}
-	return env.print(device, deviceRows(device))
+	// The device is in the session it was asked for, also when an answer leaves the session out.
+	if device.SessionID == "" {
+		device.SessionID = attempt.sessionID
+	}
+	result := allocated{Device: device, WebURL: sessionWebURL(base, attempt.sessionID)}
+	return env.print(result, append(deviceRows(device), []string{"Web", orDash(result.WebURL)}))
+}
+
+// allocated is a new device, with the page where a person can watch it.
+type allocated struct {
+	*api.Device
+
+	WebURL string `json:"webUrl,omitempty"`
+}
+
+// sessionWebURL is the page of a session in the web console, which the API's host serves too.
+// A session id is a UUID; anything else gets no link rather than one to another page. The link
+// keeps only the scheme, host and path of base: a password or a query there is not for printing.
+func sessionWebURL(base *url.URL, sessionID string) string {
+	if !isUUID(sessionID) {
+		return ""
+	}
+	page := url.URL{Scheme: base.Scheme, Host: base.Host, Path: base.Path}
+	return page.JoinPath("dashboard", "sessions", sessionID).String() //nolint:gosec // A UUID has nothing to escape.
 }
 
 // request builds what to ask for, and returns it with the platform: --platform, or the app's.
