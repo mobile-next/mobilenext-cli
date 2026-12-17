@@ -1,3 +1,7 @@
+## [1.1.0](https://github.com/mobile-next/mobilenext-cli/releases/tag/v1.1.0) (2026-12-17)
+* Feat: `--snapshot` on the `device io` actions prints the screen once the action is done, in the same command: `mobilenext device io tap @e5 --snapshot`. It prints as `device snapshot` does, and with `--json` the screen is in the `snapshot` field ([#15](https://github.com/mobile-next/mobilenext-cli/pull/15))
+* Feat: `device allocate` says how long a device usually takes to start: 30 seconds on Android and 100 seconds on iOS ([#15](https://github.com/mobile-next/mobilenext-cli/pull/15))
+
 ## [1.0.1](https://github.com/mobile-next/mobilenext-cli/releases/tag/v1.0.1) (2026-12-17)
 * Chore: Removed `--jq`. Use `--json`, the default when stdout is not a terminal, and parse it ([#14](https://github.com/mobile-next/mobilenext-cli/pull/14))
 * Chore: `$MOBILENEXT_DEVICE` and `$MOBILENEXT_SANDBOX` are gone. Commands still act on your only device or sandbox; with two or more, pass `--device` or `--sandbox` ([#14](https://github.com/mobile-next/mobilenext-cli/pull/14))
