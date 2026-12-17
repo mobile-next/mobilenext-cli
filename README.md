@@ -57,6 +57,7 @@ mobilenext device release                     # stops the paid minutes
 | | `snapshot`, `screenshot`, `url`, `logs`, `orientation` |
 | | `app`: `list`, `foreground`, `launch`, `terminate`, `uninstall` |
 | | `io`: `tap`, `doubletap`, `longpress`, `swipe`, `drag`, `pinch`, `button`, `keys`, `text`, `fill`, `keyboard`, `clipboard` |
+| | `crashes`: `list`, `get` |
 | `sandbox` | `allocate`, `list`, `get`, `release`, `exec`, `push`, `pull` |
 | `artifact` | `list`, `get`, `download`, `delete` |
 | `billing` | `balance`, `usage` |

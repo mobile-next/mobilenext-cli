@@ -168,6 +168,7 @@ func classifyLocal(err error) outcome {
 		{errNoDevice, outcome{exitNotFound, "no_device", hintAllocate}},
 		{errNotYourDevice, outcome{exitNotFound, codeNotAllocated, hintListDevices}},
 		{errStaleRef, outcome{exitNotFound, "ref_not_found", "the screen changed; run `mobilenext device snapshot` for new refs"}},
+		{api.ErrCrashNotFound, outcome{exitNotFound, "crash_not_found", "run `mobilenext device crashes list` to see the ids"}},
 		{errStillStarting, outcome{exitConflict, codeProvisioning, hintStillStarting}},
 		{errFileNotReady, outcome{exitConflict, "file_not_ready", ""}},
 		{errWrongPlatform, outcome{exitFailure, "platform_mismatch", ""}},
