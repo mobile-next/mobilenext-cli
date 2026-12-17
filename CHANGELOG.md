@@ -1,6 +1,6 @@
 ## [1.0.1](https://github.com/mobile-next/mobilenext-cli/releases/tag/v1.0.1) (2026-12-17)
-* Chore: Removed `--jq`. Use `--json`, the default when stdout is not a terminal, and parse it
-* Chore: `$MOBILENEXT_DEVICE` and `$MOBILENEXT_SANDBOX` are gone. Commands still act on your only device or sandbox; with two or more, pass `--device` or `--sandbox`
+* Chore: Removed `--jq`. Use `--json`, the default when stdout is not a terminal, and parse it ([#14](https://github.com/mobile-next/mobilenext-cli/pull/14))
+* Chore: `$MOBILENEXT_DEVICE` and `$MOBILENEXT_SANDBOX` are gone. Commands still act on your only device or sandbox; with two or more, pass `--device` or `--sandbox` ([#14](https://github.com/mobile-next/mobilenext-cli/pull/14))
 
 ## [1.0.0](https://github.com/mobile-next/mobilenext-cli/releases/tag/v1.0.0) (2026-12-16)
 * Feat: an install script for Windows: `irm https://mobilenext.ai/install.ps1 | iex` ([#9](https://github.com/mobile-next/mobilenext-cli/pull/9))
