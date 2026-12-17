@@ -341,7 +341,7 @@ func TestEveryHintIsACommandThatCanBeRun(t *testing.T) {
 		hints = append(hints, known.hint)
 	}
 	for _, err := range []error{
-		errNoDevice, errNotYourDevice, errStaleRef, errStillStarting, errAllocateTimeout, errAllocateFailed,
+		errNoDevice, errNotYourDevice, errStaleRef, api.ErrCrashNotFound, errStillStarting, errAllocateTimeout, errAllocateFailed,
 		api.ErrStalled, auth.ErrNotLoggedIn,
 	} {
 		hint := env.classify(t.Context(), nil, err).hint

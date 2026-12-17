@@ -45,7 +45,7 @@ A device uses paid minutes until you release it. One that gets no command for ab
 		newDeviceAllocateCmd(env), newDeviceListCmd(env), newDeviceGetCmd(env), newDeviceReleaseCmd(env),
 		newDeviceModelsCmd(env), newDeviceInstallCmd(env), newDeviceAppCmd(env), newDeviceIOCmd(env),
 		newDeviceScreenshotCmd(env), newDeviceSnapshotCmd(env), newDeviceURLCmd(env), newDeviceLogsCmd(env),
-		newDeviceOrientationCmd(env),
+		newDeviceOrientationCmd(env), newDeviceCrashesCmd(env),
 	)
 	return cmd
 }
